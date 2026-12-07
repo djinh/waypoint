@@ -155,11 +155,14 @@ database) and `waypoint-YYYYMMDD.json` (clients without token data, tracks, item
 database, and refuses one whose schema differs from its own version. Days are UTC dates.
 
 Old backups are kept unless you set `backup.keep_days` (or pass `--keep-days N`). Then, only after
-the new pair was written, the command removes the files in `DIR` named exactly `waypoint-YYYYMMDD.db`
-or `.json` whose date is more than N days before today: with 30 on 27 November, 27 October and older
-go and 28 October stays. The date in the name decides, not the file's time. Other files, symlinks,
-subfolders and later dates are left alone. It prints what it removed; a file it cannot remove is
-reported on stderr and the command exits 1. A failed backup removes nothing.
+the new pair was written, the command removes the files in `DIR` named exactly
+`waypoint-YYYYMMDD.db` or `.json` (and the `.db-wal`/`.db-shm` files SQLite leaves when a copy is
+opened) whose date is more than N days before today: with 30 on 27 November, 27 October and older go
+and 28 October stays. The date in the name decides, not the file's time. Other files, symlinks,
+subfolders and later dates are left alone. A `.db-wal`/`.db-shm` goes only once no `.db` of its date
+is left beside it, so a copy that stays keeps its write-ahead files. It prints what it removed; a
+file it cannot remove is reported on stderr and the command exits 1. A failed backup removes
+nothing.
 
 ## 8. A worked example
 

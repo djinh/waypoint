@@ -156,15 +156,18 @@ def backup(store: Store, directory: str | Path) -> tuple[Path, Path]:
     return db_path, json_path
 
 
-_BACKUP_NAME = re.compile(r"waypoint-(\d{8})\.(?:db|json)")
+# a backup pair, and the -wal/-shm files SQLite leaves beside a copy someone opened
+_BACKUP_NAME = re.compile(r"waypoint-([0-9]{8})\.(?:db|db-wal|db-shm|json)")
 
 
 def prune_backups(directory: str | Path, today: date, keep_days: int) -> tuple[list[str], list[tuple[str, str]]]:
     """Remove the backups in DIRECTORY dated more than KEEP_DAYS days before TODAY: with 30 on
     27 November, 27 October and older go, 28 October stays. Only regular files named exactly as
-    backup() names them are touched (the date in the name decides, not the file's time); symlinks,
-    subfolders, other names and dates after the cutoff are left alone. Returns the names removed
-    and (name, reason) for those that could not be."""
+    backup() names them are touched, and the date in the name decides, not the file's time.
+    Symlinks, subfolders, other names and dates after the cutoff are left alone. The .db-wal and
+    .db-shm files SQLite makes when a copy is opened go only once no waypoint-DATE.db is left
+    beside them (one that couldn't be removed, or a symlink or folder, keeps its own). Returns the
+    names removed and (name, reason) for those that could not be."""
     if keep_days < 1:
         raise ValueError("keep_days: 1 or more")
     cutoff = today - timedelta(days=keep_days)
@@ -172,22 +175,30 @@ def prune_backups(directory: str | Path, today: date, keep_days: int) -> tuple[l
     failed: list[tuple[str, str]] = []
     with os.scandir(directory) as entries:
         found = sorted((e for e in entries if _BACKUP_NAME.fullmatch(e.name)), key=lambda e: e.name)
+    old = []
     for entry in found:
         stamp = _BACKUP_NAME.fullmatch(entry.name)[1]
         try:
             day = datetime.strptime(stamp, "%Y%m%d").date()
         except ValueError:
             continue
-        if day.strftime("%Y%m%d") != stamp or day >= cutoff:
-            continue
-        try:
-            if not entry.is_file(follow_symlinks=False):
+        if day.strftime("%Y%m%d") == stamp and day < cutoff:
+            old.append((entry, stamp))
+    # the copies and exports first, then the -wal/-shm files of copies that are gone
+    for sidecars in (False, True):
+        for entry, stamp in old:
+            if entry.name.endswith(("-wal", "-shm")) != sidecars:
                 continue
-            os.unlink(entry.path)
-        except OSError as e:
-            failed.append((entry.name, e.strerror or str(e)))
-        else:
-            removed.append(entry.name)
+            if sidecars and os.path.lexists(os.path.join(directory, f"waypoint-{stamp}.db")):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                os.unlink(entry.path)
+            except OSError as e:
+                failed.append((entry.name, e.strerror or str(e)))
+            else:
+                removed.append(entry.name)
     return removed, failed
 
 

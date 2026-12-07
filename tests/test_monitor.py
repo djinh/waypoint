@@ -128,17 +128,22 @@ def backups(d, *days, ext=(".db", ".json")):
 def test_prune_removes_only_backups_dated_before_the_cutoff(tmp_path):
     d = tmp_path / "b"
     backups(d, "20261026", "20261027", "20261028", "20261127", "20261201")
-    for odd in ("waypoint-20261001.db.gz", "notes-20261001.db", ".waypoint-20261001.db.tmp", "waypoint-2026101.db",
-                "waypoint-20261301.db", "waypoint-20260230.json", "Waypoint-20261001.db", "waypoint-20261001.DB"):
+    backups(d, "20261020", ext=(".db-wal", ".db-shm"))  # left by a copy someone opened; its .db is gone
+    backups(d, "20261028", ext=(".db-wal",))
+    for odd in ("waypoint-20261001.db.gz", "waypoint-20261001.db-journal", "waypoint-20261001.json-wal", "notes-20261001.db", ".waypoint-20261001.db.tmp", "waypoint-2026101.db",
+                "waypoint-20261301.db", "waypoint-20260230.json", "Waypoint-20261001.db", "waypoint-20261001.DB",
+                "waypoint-\uff12\uff10\uff12\uff10\uff10\uff11\uff10\uff11.db"):  # fullwidth digits
         (d / odd).write_text("keep")
     (d / "waypoint-20261002.db").mkdir()  # a folder with a backup's name
     os.utime(d / "waypoint-20261127.db", (0, 0))  # an old file time doesn't matter: the name's date does
     removed, failed = monitor.prune_backups(d, date(2026, 11, 27), 30)
-    assert removed == ["waypoint-20261026.db", "waypoint-20261026.json", "waypoint-20261027.db", "waypoint-20261027.json"]
+    assert removed == ["waypoint-20261026.db", "waypoint-20261026.json", "waypoint-20261027.db",
+                       "waypoint-20261027.json", "waypoint-20261020.db-shm", "waypoint-20261020.db-wal"]
     assert failed == []
     left = sorted(p.name for p in d.iterdir())
     assert "waypoint-20261028.db" in left and "waypoint-20261127.db" in left and "waypoint-20261201.json" in left
-    assert len(left) == 6 + 8 + 1
+    assert "waypoint-20261028.db-wal" in left
+    assert len(left) == 6 + 1 + 11 + 1
     assert monitor.prune_backups(d, date(2026, 11, 27), 30) == ([], [])  # nothing more to do
 
 
@@ -158,6 +163,45 @@ def test_prune_keep_days_one_keeps_today_and_yesterday(tmp_path):
     assert removed == ["waypoint-20261125.db", "waypoint-20261125.json"]
     with pytest.raises(ValueError):
         monitor.prune_backups(d, date(2026, 11, 27), 0)
+
+
+def test_a_copy_and_its_wal_go_together(tmp_path):
+    d = tmp_path / "b"
+    backups(d, "20261001", ext=(".db", ".db-wal", ".db-shm", ".json"))
+    removed, failed = monitor.prune_backups(d, date(2026, 11, 27), 30)
+    assert removed == ["waypoint-20261001.db", "waypoint-20261001.json",
+                       "waypoint-20261001.db-shm", "waypoint-20261001.db-wal"] and failed == []
+    assert list(d.iterdir()) == []
+
+
+def test_a_copy_that_could_not_be_removed_keeps_its_wal(tmp_path, monkeypatch):
+    d = tmp_path / "b"
+    backups(d, "20261001", ext=(".db", ".db-wal", ".db-shm"))
+    real = os.unlink
+
+    def unlink(path, *a, **kw):
+        if str(path).endswith("waypoint-20261001.db"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *a, **kw)
+    monkeypatch.setattr(os, "unlink", unlink)
+    removed, failed = monitor.prune_backups(d, date(2026, 11, 27), 30)
+    assert removed == [] and failed == [("waypoint-20261001.db", "Permission denied")]
+    assert sorted(p.name for p in d.iterdir()) == ["waypoint-20261001.db", "waypoint-20261001.db-shm",
+                                                    "waypoint-20261001.db-wal"]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "folder"])
+def test_a_db_that_is_kept_keeps_its_wal(tmp_path, kind):
+    d = tmp_path / "b"
+    backups(d, "20261001", ext=(".db-wal", ".db-shm", ".json"))
+    if kind == "symlink":
+        (tmp_path / "elsewhere.db").write_text("keep")
+        (d / "waypoint-20261001.db").symlink_to(tmp_path / "elsewhere.db")
+    else:
+        (d / "waypoint-20261001.db").mkdir()
+    removed, _ = monitor.prune_backups(d, date(2026, 11, 27), 30)
+    assert removed == ["waypoint-20261001.json"]
+    assert (d / "waypoint-20261001.db-wal").exists() and (d / "waypoint-20261001.db-shm").exists()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root removes files from a read-only folder")

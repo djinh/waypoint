@@ -338,7 +338,9 @@ goes to `/dev/null`; an error still reaches cron's mail):
 change. Without the setting nothing changes, and every backup is kept. With it, each backup run removes the
 backups dated more than N days before its own. Install the new version, add the setting to
 `waypoint.toml`, and run `waypointd --config FILE check`. The daemon needn't be restarted (only the
-backup command reads the setting), and neither do the deliverers.
+backup command reads the setting), and neither do the deliverers. To go back to 2.0.4, remove the
+`[backup]` section first: 2.0.4 refuses sections it doesn't know, so the daemon wouldn't start and
+`check` would fail.
 
 ### Upgrading to 2.0.3
 
