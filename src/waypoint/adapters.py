@@ -203,6 +203,9 @@ class TmuxAdapter:
     # after a typed line that never showed in the box: type nothing more into the pane for this long,
     # so a session that reads it late doesn't get the next line added to it
     HOLD = 120.0
+    # ... and it is watched for this long: if it shows up in the box later, exactly as typed, in an
+    # idle pane, it is cleared (see tidy). A session starting under load can draw it minutes late.
+    LATE = 1800.0
 
     def __init__(self, target: str, socket: str | None = None, prefix: str = "[waypoint] ",
                  tmux: str = "tmux", run=None, timeout: float = 5, message: str = "full",
@@ -225,6 +228,8 @@ class TmuxAdapter:
         self._run = run or self._subprocess
         # per message id: how often its line wasn't taken (logged the first time, summed up at the end)
         self._not_taken: dict[str, int] = {}
+        # typed lines that never showed in the box (without whitespace) -> (message id, watched until)
+        self._unshown: dict[str, tuple[str, float]] = {}
 
     def _subprocess(self, args: list[str]) -> tuple[int, str]:
         try:
@@ -251,7 +256,9 @@ class TmuxAdapter:
         typed keys go to the mode), anything in the input box or no box (RETRY), or a turn running
         (BUSY: a line typed then can lose its Enter, and the session would only read it at the
         end of the turn anyway). Whatever the box holds is never touched, also a line an earlier
-        attempt typed: only the attempt that typed a line may clear it. After a line of ours that
+        attempt typed: only the attempt that typed a line may clear it. The one exception is a line
+        of ours that never showed while we watched (no Enter went with it) and shows up later,
+        exactly as typed, in an idle pane, within LATE seconds: see tidy. After a line of ours that
         never showed, nothing is typed for HOLD seconds."""
         if self._clock() < self._hold_until:
             return RETRY
@@ -262,7 +269,10 @@ class TmuxAdapter:
             return RETRY
         if pane_busy(cap):
             return BUSY  # whatever the box holds: it may be text typed during the turn
-        return True if input_is_empty(cap) else RETRY
+        if input_is_empty(cap):
+            return True
+        self._tidy(cap)  # emptied or not: type only in the next round, on a fresh look
+        return RETRY
 
     def _in_mode(self) -> bool:
         """True if the pane is in a mode (copy mode, a choose list), or tmux can't say. capture-pane
@@ -270,6 +280,45 @@ class TmuxAdapter:
         person's copy mode and copy their selection."""
         code, out = self._tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}")
         return code != 0 or out.strip() != "0"
+
+    def tidy(self) -> None:
+        """The deliverer calls this every round, also with no message for this pane. If a line of
+        ours that never showed while we watched now shows in the box, exactly as typed, in an idle
+        pane, clear it: no Enter was sent with it, so it is still in the box unsent, and it would
+        block every later message to this pane (a session starting under heavy load can draw it
+        minutes after the watch). Nothing is looked at unless such a line is remembered."""
+        if not self._remembered() or self._in_mode():
+            return
+        cap = self.capture()
+        if cap is None or input_box(cap) is None or pane_busy(cap) or input_is_empty(cap):
+            return
+        self._tidy(cap)
+
+    def _remembered(self) -> bool:
+        """Forget lines watched for LATE seconds; True if any are left."""
+        now = self._clock()
+        for line, (_, until) in list(self._unshown.items()):
+            if now >= until:
+                del self._unshown[line]
+        return bool(self._unshown)
+
+    def _tidy(self, cap: str) -> bool:
+        """`cap` shows an idle pane, not in a mode, with text in the box. If that text is exactly a
+        remembered line that never showed, clear it (once: a clear that stops halfway is not tried
+        again). True if the box is empty now."""
+        if not self._remembered():
+            return False
+        ours = _squash(box_text(cap) or "")
+        if ours not in self._unshown:
+            return False
+        name, _ = self._unshown.pop(ours)
+        if not self._clear(ours):
+            log.warning("pane %s: %s's line showed in the box late; tried to clear it, but the box isn't "
+                        "empty; left alone", self.target, name)
+            return False
+        log.warning("pane %s: %s's line showed in the box late, after it was reported; cleared",
+                    self.target, name)
+        return True
 
     def settled(self, delivery_id: str) -> None:
         """The deliverer is done with this message: log the last of its not-taken cases, if repeated."""
@@ -300,6 +349,7 @@ class TmuxAdapter:
             log.warning("pane %s: %s's line didn't show in the box; no Enter, nothing typed for %d s",
                         self.target, name, self.HOLD)
             self._hold_until = self._clock() + self.HOLD
+            self._unshown[_squash(text)] = (name, self._clock() + self.LATE)
             return Undeliverable("typed, but it didn't show in the box")
         if shown == "":
             log.warning("pane %s: other text showed in the box with %s's line; no Enter", self.target, name)

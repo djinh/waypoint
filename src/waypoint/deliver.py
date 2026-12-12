@@ -89,6 +89,12 @@ class Deliverer:
 
     def work(self) -> None:
         """Try every pending message that is due for a try; confirm what is settled."""
+        for name, adapter in self.adapters.items():
+            if hasattr(adapter, "tidy"):
+                try:
+                    adapter.tidy()  # e.g. a typed line that showed in a pane after it was reported
+                except Exception as exc:  # an adapter bug must not stop the deliverer
+                    log.error("adapter tidy failed for %s: %s", name, type(exc).__name__)
         now = self.clock()
         for did, p in list(self.pending.items()):
             if p.next_try > now and now < p.deadline():

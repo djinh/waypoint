@@ -168,7 +168,11 @@ shows the line (or Claude Code's `[Pasted text #n]`, how it shows a long line; a
 the start of the line is waited for), and only then sends
 a separate `Enter`. A line that never shows gets no `Enter` and is reported "typed, but it didn't
 show in the box", and nothing more is typed into that pane for 2 minutes (`TmuxAdapter.HOLD`), so a
-session that reads it late doesn't get the next message added to it; other text in the box with it
+session that reads it late doesn't get the next message added to it. If such a line shows up in the
+box later, exactly as typed, in an idle pane and within 30 minutes (`TmuxAdapter.LATE`), the adapter
+clears it: no `Enter` went with it, so it is still unsent, and left there it would block every later
+message to that pane. The deliverer gives each adapter a look every round (`tidy()`), so this
+happens even when no message is waiting. Other text in the box with it
 gets no `Enter` either. After `Enter` it watches the pane, looking every second for up to 8 seconds
 (a loaded machine can redraw a pane seconds after the session took the line). The line counts as
 taken only on evidence: the box is empty, the line waits above the box as a queued message

@@ -911,3 +911,100 @@ def test_the_clear_sends_nothing_unless_the_box_holds_exactly_our_line(caplog):
         got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
         assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
         assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter", "Enter"]  # no C-u
+
+
+# ---------------------------------------------------------------------- a line that shows after it was reported
+
+def unshown(now):
+    """An adapter whose typing of DELIVERY's line never showed in the box (reported, no Enter)."""
+    adapter = TmuxAdapter("main", run=FakeTmux([status_pane(IDLE_STATUS[0])], echo=False), clock=lambda: now[0])
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
+    return adapter
+
+
+def test_a_line_that_shows_after_it_was_reported_is_cleared_and_the_next_message_goes(caplog):
+    """After a reboot, a session starting under heavy load drew a typed line in its box minutes
+    after the watch gave up. No Enter had gone with it, and ready() left it alone like
+    anyone's text, so every later message to that pane, a critical one too, found the box full."""
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += 5 * 60  # it showed up late, and the next message comes
+    late = stuck_box(TYPED_LINE)
+    fake = FakeTmux([late, late, status_pane(IDLE_STATUS[0])])
+    adapter._run = fake
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == RETRY  # typed next round
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+    assert "D-7's line showed in the box late, after it was reported; cleared" in caplog.text
+    assert TYPED_LINE not in caplog.text
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == DELIVERED
+    assert [a[-1] for a in fake.sent()] == ["C-u", "[waypoint] W-9 is due", "Enter"]
+
+
+def test_tidy_clears_it_with_no_message_waiting():
+    """The next message may come hours later: the deliverer calls
+    tidy() every round, so the line goes as soon as it shows, also during the hold."""
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += 30  # still in the hold: nothing is typed, but our own late line may go
+    late = stuck_box(TYPED_LINE)
+    fake = FakeTmux([late, late, status_pane(IDLE_STATUS[0])])
+    adapter._run = fake
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+    adapter.tidy()  # forgotten once cleared: nothing more is looked at
+    assert [a[-1] for a in fake.sent()] == ["C-u"] and len(fake.calls) == 5  # mode, look, look, C-u, look
+
+
+def test_tidy_looks_at_nothing_without_a_remembered_line():
+    fake = FakeTmux([stuck_box(TYPED_LINE)])
+    adapter = TmuxAdapter("main", run=fake)
+    assert adapter.deliver(DELIVERY) == RETRY  # an earlier line of ours, as before: left alone
+    calls = len(fake.calls)
+    adapter.tidy()
+    assert len(fake.calls) == calls and fake.sent() == []
+
+
+@pytest.mark.parametrize("screen,mode", [
+    (status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE}"), "0"),  # a turn runs: it may be the session's
+    (stuck_box(f"{TYPED_LINE} and more"), "0"),                       # someone added text
+    (stuck_box("please look at the failing test"), "0"),               # someone's text
+    (stuck_box(TYPED_LINE[:20]), "0"),                                 # only the start of it
+    (stuck_box(TYPED_LINE), "1"),                                      # a mode: keys would go there
+])
+def test_only_exactly_our_late_line_in_an_idle_pane_is_cleared(screen, mode):
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += TmuxAdapter.HOLD
+    fake = FakeTmux([screen], modes=(mode,))
+    adapter._run = fake
+    adapter.tidy()
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) in (RETRY, BUSY)
+    assert fake.sent() == []
+
+
+def test_after_the_late_window_it_is_left_alone_like_anyones_text():
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += TmuxAdapter.LATE
+    fake = FakeTmux([stuck_box(TYPED_LINE)])
+    adapter._run = fake
+    adapter.tidy()
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == RETRY
+    assert fake.sent() == []
+
+
+def test_a_late_clear_that_stops_halfway_is_not_tried_again(caplog):
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += TmuxAdapter.HOLD
+    late = stuck_box(TYPED_LINE)
+    fake = FakeTmux([late, late, stuck_box("[waypoint] Reminder: someone typed")])
+    adapter._run = fake
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+    assert "D-7's line showed in the box late; tried to clear it, but the box isn't empty" in caplog.text
+    fake.screens = [late]
+    adapter.tidy()
+    assert adapter.deliver(DELIVERY) == RETRY
+    assert [a[-1] for a in fake.sent()] == ["C-u"]

@@ -341,3 +341,21 @@ def test_settling_tells_the_adapter():
     clock.t += 60
     round_(d)
     assert settled == ["D-1"] and client.acks == [("D-1", {"result": "delivered"})]
+
+
+def test_every_round_lets_adapters_tidy_and_a_failing_tidy_is_logged(caplog):
+    client, clock, adapter, d = setup(DELIVERED)
+    calls = []
+
+    def tidy():
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("pane text that must not be logged")
+
+    adapter.tidy = tidy
+    round_(d)  # no message: tidy runs anyway
+    client.batches.append([msg()])
+    round_(d)  # tidy fails, the message still goes
+    assert calls == [1, 1] and client.acks == [("D-1", {"result": "delivered"})]
+    assert "adapter tidy failed for agent-a: RuntimeError" in caplog.text
+    assert "must not be logged" not in caplog.text
