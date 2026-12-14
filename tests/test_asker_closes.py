@@ -1,4 +1,5 @@
-"""The agent that asked a person a question may close it, quoting the answer."""
+"""The agent that asked a person a question may close it (quoting the answer), withdraw it or edit it,
+while it is open."""
 
 from __future__ import annotations
 
@@ -69,14 +70,107 @@ def test_a_coordinator_closes_as_before(store, who, question):
 # and nothing else changes
 
 @pytest.mark.parametrize("body", [
-    {"note": GOOD},                                           # not closing
-    {"state": "done", "note": GOOD, "title": "Changed"},      # more than closing
-    {"state": "dropped", "note": GOOD},                       # dropping isn't answering
+    {"state": "done", "note": GOOD, "title": "Changed"},      # closing and editing at once
+    {"state": "dropped", "note": "withdrawn", "title": "x"},  # dropping and editing at once
     {"state": "running"},
+    {"state": "next"},
+    {"state": "waiting"},
+    {"running_until": "2030-01-01T00:00:00Z"},
+    {"owner": "agent-b"},
+    {"track": "infra"},
+    {"kind": "approval"},
+    {"when": {"start": "2030-01-01", "precision": "day"}},
+    {"overdue": []},
+    {"waits_on": []},
+    {"add_waits_on": [{"item": "W-1"}]},
+    {"title": "Changed", "owner": "agent-b"},                 # one refused field refuses the lot
 ])
 def test_the_asker_may_do_nothing_else(store, who, question, body):
     q, _ = question
+    before = store.get_item(q["id"])
     refused(store.patch_item, who("agent-b"), q["id"], body)
+    assert store.get_item(q["id"])["version"] == before["version"]
+
+
+# withdrawing and editing (an open question only)
+
+def test_the_asker_withdraws_with_a_reason(store, who, question):
+    q, tool = question
+    store.patch_item(who("agent-b"), tool["id"], {"add_waits_on": [{"item": q["id"]}]})
+    out = store.patch_item(who("agent-b"), q["id"], {"state": "dropped", "note": "not needed any more"})
+    assert (out["state"], out["note"], out["updated_by"]) == ("dropped", "not needed any more", "agent-b")
+    last = store.get_item(q["id"], history=True)["history"][-1]
+    assert last["by"] == "agent-b" and last["note"] == "not needed any more"
+    # a dropped item never meets a condition: the asker takes the wait off its own item
+    assert store.get_item(tool["id"])["state"] == "waiting"
+    store.patch_item(who("agent-b"), tool["id"], {"waits_on": []})
+    assert store.get_item(tool["id"])["state"] == "next"
+
+
+def test_a_withdrawal_needs_the_reason(store, who, question):
+    q, _ = question
+    e = refused(store.patch_item, who("agent-b"), q["id"], {"state": "dropped"}, code="invalid")
+    assert e.field == "note"
+    assert store.get_item(q["id"])["state"] == "next"
+
+
+@pytest.mark.parametrize("body", [
+    {"title": "Choose the migration strategy, again"},
+    {"label": "migration"},
+    {"label": None},
+    {"due_at": "2030-01-02T10:00:00Z"},
+    {"wake_at": "2030-01-01T10:00:00Z"},
+    {"due_at": None, "wake_at": None},
+    {"links": [{"url": "https://example.org/plan"}]},
+    {"note": "asked again with the new numbers"},
+    {"answer_at": {"session": "agent-b"}},
+    {"answer_at": None},
+])
+def test_the_asker_edits_an_open_question(store, who, question, body):
+    q, _ = question
+    out = store.patch_item(who("agent-b"), q["id"], body)
+    assert out["updated_by"] == "agent-b" and out["state"] == "next" and out["owner"] == "alice"
+    for k, v in body.items():
+        if k == "answer_at":
+            assert out["answer_at"]["session"] == "agent-b"
+        elif k == "links":
+            assert [x["url"] for x in out["links"]] == ["https://example.org/plan"]
+        else:
+            assert out[k] == v
+    last = store.get_item(q["id"], history=True)["history"][-1]
+    assert last["by"] == "agent-b" and last["event"] == "changed"
+
+
+def test_a_new_text_needs_the_current_version(store, who, question):
+    q, _ = question
+    new = {"text": "Which, now that the window moved?", "options": ["online", "offline"]}
+    e = refused(store.patch_item, who("agent-b"), q["id"], {"question": new}, code="invalid")
+    assert e.field == "if_version"
+    stale = q["version"]
+    store.patch_item(who("agent-b"), q["id"], {"note": "an earlier edit"})
+    refused(store.patch_item, who("agent-b"), q["id"], {"question": new, "if_version": stale},
+            code="version_conflict")
+    cur = store.get_item(q["id"])["version"]
+    out = store.patch_item(who("agent-b"), q["id"], {"question": new, "if_version": cur})
+    assert out["question"]["text"] == new["text"] and out["question"]["options"] == new["options"]
+    assert out["version"] == cur + 1
+
+
+def test_the_content_check_applies_to_the_askers_edits(store, who, question):
+    q, _ = question
+    e = refused(store.patch_item, who("agent-b"), q["id"], {"note": "write to someone@example.org"},
+                code="content")
+    assert e.field == "note"
+
+
+@pytest.mark.parametrize("body", [
+    {"title": "Changed"},
+    {"state": "dropped", "note": "withdrawn"},
+    {"question": {"text": "Which now?"}, "if_version": 99},
+])
+def test_another_agent_may_not_withdraw_or_edit(store, who, question, body):
+    q, _ = question
+    refused(store.patch_item, who("agent-a"), q["id"], body)
 
 
 @pytest.mark.parametrize("closed", [{"state": "dropped", "note": "not needed any more"},
@@ -86,7 +180,9 @@ def test_not_after_the_person_closed_or_dropped_it(store, who, question, closed)
     q, tool = question
     store.patch_item(who("agent-b"), tool["id"], {"add_waits_on": [{"item": q["id"]}]})
     store.patch_item(who("alice"), q["id"], closed)
-    refused(store.patch_item, who("agent-b"), q["id"], {"state": "done", "note": GOOD})
+    for body in ({"state": "done", "note": GOOD}, {"state": "dropped", "note": "withdrawn"},
+                 {"title": "Changed"}, {"note": "asked again"}, {"state": "next"}):
+        refused(store.patch_item, who("agent-b"), q["id"], body)
     after = store.get_item(q["id"])
     assert (after["state"], after["note"]) == (closed["state"], closed["note"])
     assert store.get_item(tool["id"])["state"] == ("next" if closed["state"] == "done" else "waiting")
@@ -97,6 +193,9 @@ def test_only_questions_owned_by_a_person(store, mk, who):
     refused(store.patch_item, who("agent-b"), task["id"], {"state": "done", "note": GOOD})
     agents = mk("agent-c", "Pick a library", caller="agent-b", kind="decision", question={"text": "Which?"})
     refused(store.patch_item, who("agent-b"), agents["id"], {"state": "done", "note": GOOD})  # owner isn't a person
+    for item in (task, agents):
+        refused(store.patch_item, who("agent-b"), item["id"], {"state": "dropped", "note": "withdrawn"})
+        refused(store.patch_item, who("agent-b"), item["id"], {"title": "Changed"})
 
 
 @pytest.mark.parametrize("note", [

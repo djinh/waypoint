@@ -602,7 +602,7 @@ class Store:
             self.actor = caller.name or None
             row = self._row(c, num)
             if caller.role == "agent" and row["owner"] != caller.name:
-                if not (self._creator_changes(c, caller, row, body) or self._asker_closes(c, caller, row, body)):
+                if not (self._creator_changes(c, caller, row, body) or self._asker_changes(c, caller, row, body)):
                     raise ApiError("forbidden", "an agent changes only its own items")
             if "if_version" in body and body["if_version"] != row["version"]:
                 raise ApiError("version_conflict", "the item changed since that version")
@@ -687,7 +687,7 @@ class Store:
         """An agent keeps writing a task or event it created and handed to another agent, while the
         item is open (design: "a client writes its own items and those it hands over"). This is how a
         service that files items for others keeps them up to date and closes them. Not for items now
-        owned by a human or a coordinator (questions keep their own rule, _asker_closes), and not
+        owned by a human or a coordinator (questions keep their own rule, _asker_changes), and not
         after the owner closed or dropped it: theirs stands. Every such change is in the history
         under the creator's name, like any other. The creator may close it or set it back to
         next/waiting, but never `running`: only the owner knows it is working on it."""
@@ -698,20 +698,39 @@ class Store:
         owner = c.execute("SELECT role FROM clients WHERE name = ?", (row["owner"],)).fetchone()
         return owner is not None and owner["role"] == "agent"
 
-    def _asker_closes(self, c, caller: Client, row, body: dict) -> bool:
-        """The agent that asked a person a question may close it once answered:
-        only while it is open, only `state: done`, with a note that quotes the answer ("…") and says
-        where it was given (a session or an issue). Any other change of someone else's item, and any
-        change after the person closed or dropped it, stays refused."""
+    # What the agent that asked a person a question may change while it is open, besides closing it.
+    ASKER_EDITS = frozenset({"title", "label", "question", "due_at", "wake_at", "links", "note", "answer_at"})
+
+    def _asker_changes(self, c, caller: Client, row, body: dict) -> bool:
+        """The agent that asked a person a question (a decision or approval it created, owned by a
+        human) looks after it while it is open:
+        - close it once answered: `state: done`, with a note that quotes the answer ("…") and says
+          where it was given (a session or an issue), and nothing else;
+        - withdraw it: `state: dropped`, with the reason in the note, and nothing else;
+        - edit its title, label, question, due_at, wake_at, links, note or answer_at. A change of the
+          question needs `if_version`, so nobody answers a text that changed under them.
+        Never owner, track, kind, conditions or `running`, never reopening, and nothing after the
+        person closed or dropped it: theirs stands."""
         owner = c.execute("SELECT role FROM clients WHERE name = ?", (row["owner"],)).fetchone()
         if (row["created_by"] != caller.name or not row["question"] or owner is None or owner["role"] != "human"
-                or row["state"] not in OPEN  # the person closed or dropped it: theirs stands
-                or body.get("state") != "done" or set(body) - {"state", "note", "if_version"}):
+                or row["state"] not in OPEN):  # the person closed or dropped it: theirs stands
             return False
-        note = body.get("note") or ""
-        if not (_QUOTED.search(note) and _WHERE.search(note)):
-            raise ApiError("invalid", 'note: to close a question you asked, quote the answer ("…") and say where '
-                                      "it was given (session or issue)", field="note")
+        fields = set(body) - {"if_version"}
+        state = body.get("state")
+        if state is not None:
+            if state not in ("done", "dropped") or fields - {"state", "note"}:
+                return False
+            if state == "done":
+                note = body.get("note") or ""
+                if not (_QUOTED.search(note) and _WHERE.search(note)):
+                    raise ApiError("invalid", 'note: to close a question you asked, quote the answer ("…") and say '
+                                              "where it was given (session or issue)", field="note")
+            return True  # a drop without a reason is refused by patch_item, as for anyone
+        if not fields or fields - self.ASKER_EDITS:
+            return False
+        if "question" in body and "if_version" not in body:
+            raise ApiError("invalid", "if_version: to change a question you asked, give the version you changed",
+                           field="if_version")
         return True
 
     def _running_until_arg(self, body: dict, will_run: bool) -> str | None:

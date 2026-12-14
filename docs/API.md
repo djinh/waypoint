@@ -187,10 +187,19 @@ item someone else created has no such right.
 Only the owner, a coordinator or a human changes an item's state, besides the creator of a handed-over
 task or event (above). One more exception: the agent that
 asked a person a question (a decision or approval owned by a human, with a `question`, created by
-that agent) may mark it `done` once answered, while it is still open, and nothing else, with a note that quotes the answer
-in double quotes and says where it was given (a session or an issue), e.g.
-`answered in session agent-b: "online, after nine"`. Without both, it is `400 invalid` (field
-`note`). Anyone may add conditions to
+that agent) looks after it while it is still open:
+
+- **Close it once answered**: `state: done` with a note that quotes the answer in double quotes and
+  says where it was given (a session or an issue), e.g. `answered in session agent-b: "online, after
+  nine"`, and nothing else. Without both, it is `400 invalid` (field `note`).
+- **Withdraw it**: `state: dropped` with the reason in `note`, and nothing else.
+- **Edit it**: `title`, `label`, `question`, `due_at`, `wake_at`, `links`, `note` and `answer_at`. A
+  change of `question` needs `if_version` (else `400 invalid`, field `if_version`), so the person never
+  answers a text that changed under them; a stale version is `409 version_conflict`.
+
+Never `owner`, `track`, `kind`, `when`, `overdue`, its conditions, `running` or reopening (`403
+forbidden`), and nothing once the person has closed or dropped it: theirs stands. A dropped question
+never meets a condition, so the asker also takes the wait off its own item. Anyone may add conditions to
 their own items, on anyone's items. The caller's identity always comes from its token.
 
 ## Tracks
