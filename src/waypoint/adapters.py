@@ -36,7 +36,12 @@ class Undeliverable:
 
 # ---------------------------------------------------------------------- tmux
 
-_ANSI_DIM = re.compile(r"\x1b\[2m.*?\x1b\[(?:0|22)m", re.S)
+# A suggestion in the input box (text Claude Code offers but nobody typed): dim in older versions,
+# grey 240 up to the default colour from Claude Code 2.1.348 on. Typed text there has no colour. Only
+# 240 exactly: some versions draw the prompt sign itself in grey 241. A grey run counts only with no
+# other escape code inside: tmux may end grey with ESC[0m or switch straight to another colour, and
+# typed text after that must not be swallowed up to a later ESC[39m.
+_ANSI_DIM = re.compile(r"\x1b\[2m.*?\x1b\[(?:0|22)m|\x1b\[38;5;240m[^\x1b]*\x1b\[39m", re.S)
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # A horizontal rule of the input box: dashes only, or (a session started with a name) dashes with a
 # short label near the end, "──────── Session Name ─". A line that starts with dashes and goes on
@@ -62,7 +67,7 @@ _PASTED = re.compile(r"^\[Pasted text #\d+(?: \+\d+ lines?)?\]$")
 
 
 def input_box(capture: str) -> list[str] | None:
-    """The lines of the input box of a Claude Code pane, colours and dim suggestions removed.
+    """The lines of the input box of a Claude Code pane, colours and suggestions removed (see _ANSI_DIM).
 
     The box is what lies between the last two horizontal rules of the screen. None when there is
     no such box (a menu, a dialog, a pane that isn't Claude Code): then nothing may be typed."""

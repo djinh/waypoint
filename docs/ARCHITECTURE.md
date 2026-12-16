@@ -153,8 +153,9 @@ Waypoint being down means back-off (1, 2, 4 … 60 seconds); a host that slept j
 
 **The tmux adapter** captures the pane with its colours (`capture-pane -p -e`), takes the input box
 as the lines between the last two horizontal rules (a rule may carry a short label, such as the
-session name Claude Code draws into the top rule of a named session), removes dim text (Claude Code's prompt
-suggestion, `ESC[2m … ESC[0m` or `ESC[22m`) and colours, and types only if what is left after the
+session name Claude Code draws into the top rule of a named session), removes suggestions (Claude Code's prompt
+suggestion and placeholder: dim, `ESC[2m … ESC[0m` or `ESC[22m`, and from Claude Code 2.1.348 on grey
+240, `ESC[38;5;240m … ESC[39m`; typed text has no colour) and colours, and types only if what is left after the
 prompt sign is blank. No box (a menu, a dialog, another program) means no typing. It looks again
 right before typing. Before each look it also asks tmux whether the pane is in a mode
 (`#{pane_in_mode}`): in copy mode the screen still shows an empty box, but keys go to the mode and

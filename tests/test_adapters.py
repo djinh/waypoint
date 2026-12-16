@@ -47,14 +47,28 @@ TYPED_TWO_LINES = pane("❯ first line", "  second line")
 MENU = pane("❯ 1. Yes", "  2. No, and tell Claude what to do differently")
 NO_BOX = "Select login method:\n❯ 1. Account\n  2. API key\n"
 ONE_RULE = "output\n" + RULE + "\n❯ \n"
+# Claude Code 2.1.348 on: a suggestion (or the "Try …" placeholder) in grey 240 up to the default
+# colour; typed text and "[Pasted text #1]" without colour
+SUGGESTION_GREY = pane("\x1b[39m❯ \x1b[38;5;240mgo ahead with the next step\x1b[39m")
+PLACEHOLDER_GREY = pane("\x1b[39m❯ \x1b[38;5;240mTry \"write a test for…\"\x1b[39m")
+TYPED_GREY_ERA = pane("\x1b[39m❯ typed words here")
+TYPED_THEN_GREY = pane("\x1b[39m❯ go\x1b[38;5;240m ahead with the next step\x1b[39m")
+# a grey run that tmux ends with ESC[0m, or that switches straight to another colour, is not a
+# suggestion up to a later ESC[39m: the typed words in between stay
+GREY_THEN_RESET_TYPED = pane("❯ \x1b[38;5;240ma\x1b[1mb\x1b[0m typed \x1b[38;5;240mc\x1b[39m")
+GREY_THEN_COLOUR_TYPED = pane("❯ \x1b[38;5;240ma\x1b[38;5;245mtyped\x1b[39m")
+# the prompt sign in grey 241 (some panes): typed text after it is still typed text
+TYPED_AFTER_241 = pane("\x1b[38;5;241m❯ please look at the failing test\x1b[39m")
 
 
-@pytest.mark.parametrize("screen", [EMPTY, SUGGESTION, SUGGESTION_22])
+@pytest.mark.parametrize("screen", [EMPTY, SUGGESTION, SUGGESTION_22, SUGGESTION_GREY, PLACEHOLDER_GREY])
 def test_empty_input_box(screen):
     assert input_is_empty(screen)
 
 
-@pytest.mark.parametrize("screen", [TYPED, TYPED_THEN_SUGGESTION, TYPED_TWO_LINES, MENU, NO_BOX, ONE_RULE, ""])
+@pytest.mark.parametrize("screen", [TYPED, TYPED_THEN_SUGGESTION, TYPED_TWO_LINES, MENU, NO_BOX, ONE_RULE, "",
+                                    TYPED_GREY_ERA, TYPED_THEN_GREY, TYPED_AFTER_241, GREY_THEN_RESET_TYPED,
+                                    GREY_THEN_COLOUR_TYPED])
 def test_not_empty_or_no_box(screen):
     assert not input_is_empty(screen)
 
@@ -378,6 +392,46 @@ def test_named_session_is_typed_into():
     fake = FakeTmux([named(busy=False)])
     assert TmuxAdapter("main", socket="agents-test", run=fake).deliver(DELIVERY) == DELIVERED
     assert fake.sent()[0][-1] == "[waypoint] Reminder: W-1 (soak) next line"
+
+
+def grey_era(typed: str | None = None) -> str:
+    """A real capture of an idle Claude Code 2.1.348 pane (anonymised) whose box shows a suggestion in
+    grey 240, or, if given, `typed` (no colour) in its place."""
+    raw = (FIXTURES / "grey-suggestion-2.1.348.cap").read_text(encoding="utf-8")
+    if typed is not None:
+        raw = raw.replace("\x1b[38;5;240mgo ahead with the next step\x1b[39m", typed)
+    return raw
+
+
+def test_the_grey_era_capture_shows_its_suggestion_in_grey_240():
+    raw = grey_era()
+    assert "\x1b[38;5;240mgo ahead with the next step\x1b[39m" in raw
+    assert "\x1b[2m" not in raw
+
+
+def test_grey_suggestion_is_an_empty_box():
+    assert input_is_empty(grey_era())
+    assert box_text(grey_era()) == ""
+    assert not pane_busy(grey_era())
+
+
+def test_grey_era_typed_text_is_not_empty():
+    assert not input_is_empty(grey_era("go ahead"))
+    assert box_text(grey_era("go ahead")) == "go ahead"
+    assert box_text(grey_era("go\x1b[38;5;240m ahead with the next step\x1b[39m")) == "go"
+
+
+def test_grey_suggestion_pane_is_typed_into():
+    fake = FakeTmux([grey_era()])
+    assert TmuxAdapter("main", socket="agents-test", run=fake).deliver(DELIVERY) == DELIVERED
+    assert fake.sent()[0][-1] == "[waypoint] Reminder: W-1 (soak) next line"
+
+
+def test_grey_era_typed_text_is_left_alone():
+    fake = FakeTmux([grey_era("half a sentence")] * 3)
+    result = TmuxAdapter("main", socket="agents-test", run=fake).deliver(DELIVERY)
+    assert result != DELIVERED
+    assert fake.sent() == []
 
 
 @pytest.mark.parametrize("line", [
