@@ -1052,7 +1052,9 @@ class Store:
                 self._derived(c, n, {"at_risk_from": [old, sources]}, extra="at_risk_from = ?",
                               args=(json.dumps(sources),))
                 fresh = {s["item"] for s in sources} - {s["item"] for s in old}
-                dropped = [s["item"] for s in sources if s["why"] == "dropped" and s["item"] in fresh]
+                # newly dropped, also when it was already a source for being late
+                was_dropped = {s["item"] for s in old if s["why"] == "dropped"}
+                dropped = [s["item"] for s in sources if s["why"] == "dropped" and s["item"] not in was_dropped]
                 if dropped:
                     transitions.append(Transition("replan", item_id(n), r["owner"], dropped))
                 elif fresh:

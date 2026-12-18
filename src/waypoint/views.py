@@ -58,8 +58,9 @@ def _add_risk_sources(items: dict[str, dict], ids: set[str]) -> None:
         ids.update(s["item"] for s in items[i]["at_risk_from"])
 
 
-def _owners(store: Store, items: list[dict], tracks: list[dict]) -> dict:
-    names = set()
+def _owners(store: Store, items: list[dict], tracks: list[dict], more=()) -> dict:
+    """Every client name the view uses: items, track leads and MORE (recurrence owners)."""
+    names = set(more)
     for it in items:
         names.update({it["owner"], it["created_by"], it["updated_by"]})
     names.update(t["lead"] for t in tracks)
@@ -79,7 +80,10 @@ def _upcoming(store: Store, now: datetime, frm: datetime, to: datetime, shown: s
     for r in rows:
         if r["track"] not in shown:
             continue
-        after = max(now, frm) - timedelta(microseconds=1)  # the next one may be due right now
+        start = max(now, frm)
+        if r["next_at"] and parse_ts(r["next_at"]) > start:
+            start = parse_ts(r["next_at"])  # one made early (a check-in's) is an item already
+        after = start - timedelta(microseconds=1)  # the next one may be due right now
         for t in recur.between(json.loads(r["schedule"]), after, to, parse_ts(r["created_at"]), store.settings.tz,
                                limit=50):
             out.append({"recurrence": f"R-{r['num']}", "at": fmt(t), "owner": r["owner"], "track": r["track"],
@@ -107,6 +111,7 @@ def timeline(store: Store, frm: datetime | None = None, to: datetime | None = No
     order = _order(items, ids, track_order)
     out_items = [items[i] for i in order]
     # tracks of items pulled in from other tracks (blockers) are listed too
+    upcoming = _upcoming(store, now, frm, to, shown)
     extra = {it["track"] for it in out_items} - shown
     if extra:
         tracks = tracks + store.tracks(archived=True, ids=extra)
@@ -118,10 +123,10 @@ def timeline(store: Store, frm: datetime | None = None, to: datetime | None = No
         "window": {"from": fmt(frm), "to": fmt(to)},
         "done_days": store.settings.done_days,
         "tracks": tracks,
-        "owners": _owners(store, out_items, tracks),
+        "owners": _owners(store, out_items, tracks, (u["owner"] for u in upcoming)),
         "items": out_items,
         "edges": _edges(items, order),
-        "upcoming": _upcoming(store, now, frm, to, shown),
+        "upcoming": upcoming,
     }
 
 
@@ -171,6 +176,7 @@ def for_human(store: Store, human: str) -> dict:
     order = _order(items, ids, track_order)
     out_items = [items[i] for i in order]
     tracks = [t for t in all_tracks if t["id"] in {it["track"] for it in out_items}]
+    recurrences = Recurrences.of(store).list(owner=human)
     return {
         "generated_at": fmt(now),
         "now": fmt(now),
@@ -178,8 +184,9 @@ def for_human(store: Store, human: str) -> dict:
         "human": human,
         "entries": entries,
         "tracks": tracks,
-        "owners": _owners(store, out_items, tracks),
+        "owners": _owners(store, out_items, tracks, (r[k] for r in recurrences
+                                                     for k in ("owner", "checkin_by", "created_by", "updated_by"))),
         "items": out_items,
         "edges": _edges(items, order),
-        "recurrences": Recurrences.of(store).list(owner=human),
+        "recurrences": recurrences,
     }

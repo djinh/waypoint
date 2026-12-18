@@ -215,6 +215,18 @@ def test_recipient_away_is_marked(store, dl, sched, mk):
     assert d["late"] == {"due_at": "2026-03-10T09:40:00Z", "reason": "recipient_away",
                          "down_from": "2026-03-10T09:30:00Z", "down_until": "2026-03-10T10:30:00Z"}
     assert d["text"].endswith("(delivered late, due 10:40)")
+
+
+def test_the_late_note_keeps_the_text_within_its_limit(store, dl, sched, mk):
+    dl.fetch(HOST1)
+    wake(mk, title="x" * 80, at="2026-03-10T09:40:00Z", note="y" * 200)
+    store.clock.advance(minutes=10)
+    sched.run_pass()
+    with store.conn:
+        store.conn.execute("UPDATE messages SET text = ? WHERE kind = 'wake'", ("z" * 1000,))
+    store.clock.advance(minutes=50)
+    (d,) = [d for d in dl.fetch(HOST1) if d["kind"] == "wake"]
+    assert len(d["text"]) == 1000 and d["text"].endswith("… (delivered late, due 10:40)")
     store.clock.advance(minutes=5)
     again = [x for x in dl.fetch(HOST1) if x["kind"] == "wake"]
     assert again[0]["text"] == d["text"]  # marked once, not on every hand-out

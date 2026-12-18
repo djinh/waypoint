@@ -202,6 +202,66 @@ def test_client_errors(server, tokens):
     assert str(e.value) == "Waypoint unavailable"
 
 
+@pytest.fixture
+def busy():
+    """A stand-in for waypointd while its database is busy: every request answers 503 or 500 with
+    the contract's JSON error body, as waypointd's own handlers do."""
+    import http.server
+    import json
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        status = 503
+
+        def _answer(self):
+            if self.headers.get("Content-Length"):
+                self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"error": {"code": "unavailable", "message": "try again shortly"}}).encode()
+            self.send_response(Handler.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = do_PATCH = _answer
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.handler = Handler
+    srv.base = f"http://127.0.0.1:{srv.server_address[1]}"
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("status", [503, 500])
+def test_a_json_5xx_is_unavailable_not_a_refusal(busy, status):
+    busy.handler.status = status
+    with pytest.raises(Unavailable):
+        WaypointClient(busy.base, "t0ken", timeout=5).request("GET", "/v1/items")
+
+
+def test_an_ack_answered_503_is_kept_for_later(busy):
+    d = Deliverer(WaypointClient(busy.base, "t0ken", timeout=5), {"agent-a": Adapter(DELIVERED)}, clock=Clock())
+    d.unconfirmed["D-1"] = {"result": "delivered"}
+    d.confirm()
+    assert d.unconfirmed == {"D-1": {"result": "delivered"}}
+
+
+def test_a_fetch_answered_503_backs_off_from_one_second(busy):
+    d = Deliverer(WaypointClient(busy.base, "t0ken", timeout=5), {"agent-a": Adapter(DELIVERED)}, clock=Clock())
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+
+    d.run(stop=lambda: len(slept) >= 3, sleep=sleep)
+    assert slept == [1, 2, 4]
+
+
 # ---------------------------------------------------------------------- configuration
 
 

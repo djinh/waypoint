@@ -96,6 +96,43 @@ def test_the_lead_is_at_most_half_the_gap(store, sched, rec, who):
     assert store.get_item(rec.get("R-2")["open_occurrence"])["occurrence_at"] == "2026-03-10T10:00:00Z"
 
 
+@pytest.mark.parametrize("catch_up", ["none", "latest"])
+def test_an_occurrence_still_ahead_after_an_outage_is_not_missed(store, sched, rec, who, catch_up):
+    """Waypoint comes back a few minutes before a check-in's time: that occurrence hasn't fallen due,
+    so it is made early as usual, not skipped or marked as caught up."""
+    rec.patch(who("coordinator"), "R-1", {"catch_up": catch_up})
+    store.settings.outage_seconds = 60
+    at(store, "2026-03-11T01:00:00Z")
+    sched.run_pass()
+    at(store, "2026-03-11T02:57:00Z")  # down for two hours, back 3 minutes before 03:00
+    report = sched.run_pass()
+    assert report.outage is not None and report.occurrences == 1 and report.occurrences_skipped == 0
+    w = store.get_item(rec.get("R-1")["open_occurrence"])
+    assert w["occurrence_at"] == "2026-03-11T03:00:00Z" and not (w["note"] or "").startswith("caught up")
+    assert rec.get("R-1")["next_at"] == "2026-03-12T03:00:00Z"
+
+
+def test_a_missed_occurrence_doesnt_take_the_next_one_with_it(store, sched, rec, who):
+    """catch_up none: the run missed during the outage is skipped, the one a few minutes ahead still
+    comes."""
+    rec.create(who("coordinator"), {"track": "release", "title": "Collector", "owner": "coordinator",
+                                    "schedule": {"every": "10m", "from": "2026-03-10T10:00:00Z"}, "window": "5m",
+                                    "checkin": True, "checkin_by": "agent-c", "catch_up": "none",
+                                    "overlap": "allow"})
+    store.settings.outage_seconds = 60
+    at(store, "2026-03-10T09:55:30Z")
+    sched.run_pass()  # the 10:00 run comes early
+    rec.checkin(who("agent-c"), "R-2", {"result": "ok"})
+    at(store, "2026-03-10T10:16:00Z")  # down from 09:55:30: 10:10 was missed, 10:20 is 4 minutes ahead
+    report = sched.run_pass()
+    assert report.occurrences_skipped == 1
+    assert "up to 11:10 fell due while Waypoint was down" in rec.get("R-2", history=True)["history"][-1]["note"]
+    assert rec.get("R-2")["next_at"] == "2026-03-10T10:20:00Z"
+    at(store, "2026-03-10T10:16:30Z")
+    assert sched.run_pass().occurrences == 1
+    w = store.get_item(rec.get("R-2")["open_occurrence"])
+    assert w["occurrence_at"] == "2026-03-10T10:20:00Z" and w["note"] is None
+
 def test_a_job_slower_than_the_lead_checks_in_to_its_own_run(store, sched, rec, who):
     """Every 5 minutes, the job takes 3: each check-in closes the occurrence of the run that made it.
     An early occurrence while the previous run is open would be skipped (overlap skip), and every

@@ -145,7 +145,9 @@ wp recur failed R-7 --note "disk full"                 # optional: an explicit f
   minute and reports seconds later doesn't race the scheduler's pass. Its time, window and due time
   stay as scheduled. Only when none of its occurrences is open: while the previous run is still
   open, the next comes at its time as before, so that run's check-in closes its own occurrence and
-  overlap `skip` doesn't swallow the next.
+  overlap `skip` doesn't swallow the next. And only when none is overdue: after an outage, the
+  occurrences that fell due are settled first (`catch_up`), and the one still ahead then comes early
+  as usual, never counted among the missed ones.
 - **Setting one up:** the recurrence's owner is whoever acts when a run is missed (the job's
   maintainer, or the coordinator), and `checkin_by` names the client the script checks in as. That
   client may check in and do nothing else with the recurrence; the owner, coordinators and humans may

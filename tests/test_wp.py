@@ -84,6 +84,39 @@ def test_exit_codes(run, tracks, server, tmp_path):
     assert wp.main(["--url", server.base, "ls"], out, errs) == 2  # no token
 
 
+def test_a_busy_waypoint_exits_3(tmp_path):
+    """waypointd answers a busy database with 503 and a JSON body: that is "unavailable" (3), not a
+    refusal (1)."""
+    import http.server
+    import threading
+
+    class Busy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"error": {"code": "unavailable", "message": "try again shortly"}}).encode()
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        tf = tmp_path / "t.token"
+        tf.write_text("t0ken\n")
+        tf.chmod(0o600)
+        out, errs = io.StringIO(), io.StringIO()
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        assert wp.main(["--url", url, "--token-file", str(tf), "ls"], out, errs) == 3
+        assert errs.getvalue().strip() == "wp: Waypoint unavailable"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_tracks(run):
     code, out, _ = run("agent-a", "track", "put", "release", "--title", "Release 2.4", "--lead", "agent-a")
     assert code == 0 and out == "release: Release 2.4"

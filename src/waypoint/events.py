@@ -67,8 +67,12 @@ class Broadcaster:
             ev = (self._seq, kind, data)
             self._buffer.append(ev)
             subs = list(self._subscribers)
-        for loop, queue in subs:
-            loop.call_soon_threadsafe(self._offer, queue, ev)
+        for entry in subs:
+            loop, queue = entry
+            try:
+                loop.call_soon_threadsafe(self._offer, queue, ev)
+            except RuntimeError:  # its loop has closed: that stream is gone, the others still get it
+                self.unsubscribe(entry)
 
     @staticmethod
     def _offer(queue: asyncio.Queue, ev) -> None:

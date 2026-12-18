@@ -293,7 +293,11 @@ class Scheduler:
             # each recurrence on its own: a failure rolls back only that one, and the pass goes on
             c.execute("SAVEPOINT recurrence")
             try:
-                upto = now + self._lead(r, tz) if r["checkin"] and not self._open(c, r["num"]) else now
+                # a check-in's next occurrence comes a little early, but only when nothing is open or
+                # overdue: occurrences that already fell due are settled first, as for any recurrence,
+                # so one still ahead is never counted among those missed during an outage
+                ahead = parse_ts(r["next_at"]) > now
+                upto = now + self._lead(r, tz) if r["checkin"] and ahead and not self._open(c, r["num"]) else now
                 if parse_ts(r["next_at"]) <= upto:
                     self._recurrence(c, rec, r, now, upto, report, tz)
                 c.execute("RELEASE recurrence")
@@ -327,7 +331,8 @@ class Scheduler:
             if t > upto:
                 break
             last, count = t, count + 1
-        down = report.outage is not None and first > parse_ts(report.outage[0])
+        # fell due while Waypoint was down: after the last pass before the outage, and not still ahead
+        down = report.outage is not None and parse_ts(report.outage[0]) < first <= now
         missed = count > 1 or down  # more than one fell due, or the one did while Waypoint was down
         why = "while Waypoint was down" if down else "at once"
         if missed and r["catch_up"] == "none":

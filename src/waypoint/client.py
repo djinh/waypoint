@@ -106,10 +106,13 @@ class WaypointClient:
     def _failure(e: urllib.error.HTTPError) -> Exception:
         if 300 <= e.code < 400:
             return ApiFailure(e.code, "invalid", f"HTTP {e.code}: Waypoint doesn't redirect; check the URL")
+        # Any 5xx is "try again later", whatever its body says: waypointd answers a busy database (503)
+        # and an unexpected error (500) in the contract's shape with code `unavailable`, and a caller
+        # that took those as a refusal would give up on what it should retry (a deliverer's ack).
+        if e.code >= 500:
+            return Unavailable()
         try:
             err = json.loads(e.read(65536))["error"]
             return ApiFailure(e.code, err["code"], err["message"], err.get("field"), err.get("cycle"))
         except Exception:
-            if e.code >= 500:
-                return Unavailable()
             return ApiFailure(e.code, "invalid", f"HTTP {e.code}")

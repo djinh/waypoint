@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 from . import content, schema
 from .errors import ApiError
-from .messages import Outbox
+from .messages import TEXT_MAX, Outbox, _cut
 from .store import Client, Store, Transition, item_id
 from .timeutil import fmt, parse_ts
 
@@ -117,7 +117,8 @@ class Deliveries:
                     away = self._away(r, now, last_seen)
                     if away:
                         late = json.dumps(away)
-                        text = text + f" (delivered late, due {self.outbox.local(r['fell_due_at'])})"
+                        suffix = f" (delivered late, due {self.outbox.local(r['fell_due_at'])})"
+                        text = _cut(text, TEXT_MAX - len(suffix)) + suffix  # still within the contract
                 c.execute("UPDATE messages SET handed_at = COALESCE(handed_at, ?), lease_until = ?, "
                           "attempt = attempt + 1, late = ?, text = ? WHERE num = ?",
                           (nows, lease, late, text, r["num"]))

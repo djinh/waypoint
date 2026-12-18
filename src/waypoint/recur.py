@@ -78,7 +78,10 @@ def between(sched: dict, after: datetime, until: datetime, created_at: datetime,
     out: list[datetime] = []
     t = after
     while len(out) < limit:
-        t = next_after(sched, t, created_at, default_tz)
+        try:
+            t = next_after(sched, t, created_at, default_tz)
+        except OverflowError:  # past the end of the calendar
+            break
         if t > until:
             break
         out.append(t)

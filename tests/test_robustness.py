@@ -225,3 +225,44 @@ def test_only_a_busy_database_is_try_again(server, tokens, store, mk, monkeypatc
     monkeypatch.setattr(store, "get_item", fail)
     st, body, _ = server("GET", "/v1/items/W-1", tokens["agent-a"])
     assert st == status and body["error"]["code"] == "unavailable"
+
+
+# ---------------------------------------------------------------- small edges
+@pytest.mark.parametrize("message, status", [("database is locked", 503), ("no such table: tokens", 500)])
+def test_a_busy_database_during_authentication_is_try_again(server, tokens, store, monkeypatch, message, status):
+    def fail(*a, **kw):
+        raise sqlite3.OperationalError(message)
+
+    monkeypatch.setattr(store, "authenticate", fail)
+    st, body, _ = server("GET", "/v1/items", tokens["agent-a"])
+    assert st == status and body["error"]["code"] == "unavailable"
+
+
+def test_publish_goes_on_past_a_closed_loop(store):
+    b = Broadcaster(store)
+    dead = asyncio.new_event_loop()
+    dead.close()
+    got = []
+
+    class Live:
+        def call_soon_threadsafe(self, fn, queue, ev):
+            got.append(ev[1])
+
+    b._subscribers.update({(dead, asyncio.Queue()), (Live(), asyncio.Queue())})
+    b.publish("track", {"id": "release"})
+    assert got == ["track"] and len(b._subscribers) == 1
+
+
+def test_timestamps_at_the_edge_of_the_calendar(server, tokens, store, who, tracks):
+    from waypoint.recurrences import Recurrences
+    from waypoint.timeutil import parse_ts
+    for value in ("9999-12-31T23:00:00-05:00", "0001-01-01T00:00:00+05:00"):
+        with pytest.raises(ValueError):
+            parse_ts(value)
+    st, body, _ = server("POST", "/v1/items", tokens["agent-a"],
+                         {"title": "x", "track": "release", "kind": "task", "due_at": "9999-12-31T23:00:00-05:00"})
+    assert st == 400 and body["error"]["field"] == "due_at"
+    Recurrences.of(store).create(who("agent-a"), {"track": "release", "title": "Daily", "schedule": {"daily": "09:00"}})
+    st, body, _ = server("GET", "/v1/views/timeline?from=9999-12-31T00:00:00Z&to=9999-12-31T23:59:59Z",
+                         tokens["agent-a"])
+    assert st == 200 and [u["at"] for u in body["upcoming"]] == ["9999-12-31T08:00:00Z"]

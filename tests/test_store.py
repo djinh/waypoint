@@ -161,6 +161,24 @@ def test_dropped_reports_replan(store, mk, who, heard):
     assert heard == [("replan", b["id"], "agent-b", [a["id"]])]
 
 
+def test_dropping_a_late_blocker_still_reports_replan(store, mk, who, heard):
+    """The blocker was already a source for being late; dropping it must still ask to replan."""
+    a = mk("agent-a", "A", due_at="2026-03-10T10:00:00Z")
+    b = mk("agent-b", "B", waits_on=[{"item": a["id"]}])
+    c = mk("agent-c", "C", waits_on=[{"item": b["id"]}])
+    store.clock.advance(minutes=31)
+    store.tick()
+    assert store.get_item(b["id"])["at_risk_from"] == [{"item": a["id"], "why": "late", "due_at": a["due_at"]}]
+    heard.clear()
+    store.patch_item(who("agent-a"), a["id"], {"state": "dropped", "note": "not needed"})
+    assert sorted(h for h in heard if h[0] == "replan") == [
+        ("replan", b["id"], "agent-b", [a["id"]]), ("replan", c["id"], "agent-c", [a["id"]])]
+    assert store.get_item(b["id"])["at_risk_from"] == [{"item": a["id"], "why": "dropped", "due_at": None}]
+    heard.clear()
+    store.clock.advance(hours=1)
+    store.tick()
+    assert [h for h in heard if h[0] == "replan"] == []  # once, not on every pass
+
 def test_reopening_a_done_item_reopens_its_dependents(store, mk, who, heard):
     a = mk("agent-a", "A")
     b = mk("agent-b", "B", waits_on=[{"item": a["id"]}])

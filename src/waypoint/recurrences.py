@@ -177,6 +177,8 @@ class Recurrences:
             self._may_change(caller, row)
             if "owner" in body and body["owner"] != row["owner"]:
                 self._may_assign(caller, body["owner"])
+            elif body.get("state") == "active" and row["state"] != "active":
+                self._may_assign(caller, row["owner"])  # resuming: its owner must still be a live writer
             if "if_version" in body and body["if_version"] != row["version"]:
                 raise ApiError("version_conflict", "if_version: the recurrence changed meanwhile")
             if row["state"] == "stopped":

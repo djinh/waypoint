@@ -14,7 +14,10 @@ def parse_ts(value: str) -> datetime:
     """An RFC 3339 timestamp with a zone, as an aware UTC datetime. ValueError otherwise."""
     if not isinstance(value, str) or not _TS.match(value):
         raise ValueError("not a timestamp with a zone")
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except OverflowError:  # a valid one whose UTC time is outside years 1 to 9999
+        raise ValueError("timestamp out of range") from None
 
 
 def fmt(dt: datetime | None) -> str | None:

@@ -121,6 +121,17 @@ def test_a_retired_checkin_client_is_cleared(rec, store, who):
     assert got["checkin_by"] is None and got["history"][-1]["changes"] == {"checkin_by": ["agent-c", None]}
 
 
+def test_resuming_needs_a_live_owner(rec, store, who):
+    store.route("coordinator", "host-1")
+    r = rec.create(who("agent-a"), body(owner="agent-c"))
+    store.change_client(who("alice"), "agent-c", {"retired": True})
+    with pytest.raises(ApiError) as e:
+        rec.patch(who("coordinator"), r["id"], {"state": "active"})
+    assert e.value.code == "invalid" and e.value.field == "owner"
+    got = rec.patch(who("coordinator"), r["id"], {"state": "active", "owner": "agent-b"})
+    assert got["state"] == "active" and got["owner"] == "agent-b"
+
+
 # ---------------------------------------------------------------- the API
 def test_the_api(server, tokens, tracks):
     a = tokens["agent-a"]

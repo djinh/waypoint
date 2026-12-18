@@ -344,8 +344,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         return JSONResponse({"error": {"code": "invalid", "message": "bad request"}}, status_code=400)
 
     async def on_db_error(request: Request, exc):
-        text = str(exc).lower()
-        if "locked" in text or "busy" in text or "disk i/o" in text:
+        if db_busy(exc):
             log.warning("database busy or unavailable")
             return error_response(ApiError("unavailable", "try again shortly"))
         # anything else (no such table, a syntax error) is a bug, not a moment to wait out
@@ -428,6 +427,13 @@ def _check_scalar(name: str, value: str, field: str) -> None:
         raise ApiError("invalid", f"{field}: not valid", field=field) from None
 
 
+def db_busy(exc: sqlite3.OperationalError) -> bool:
+    """A busy or locked database, or a disk error: a moment to wait out. Anything else (no such
+    table, a syntax error) is a bug."""
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text or "disk i/o" in text
+
+
 class TokenGuard:
     """Pure ASGI middleware: a valid token on every request but the health check.
 
@@ -450,7 +456,14 @@ class TokenGuard:
         scheme, _, token = auth.partition(" ")
         caller = None
         if scheme.lower() == "bearer" and token.strip():
-            caller = await run_in_threadpool(self.store.authenticate, token.strip())
+            # this runs outside the app's exception handlers, so a busy database is answered here
+            try:
+                caller = await run_in_threadpool(self.store.authenticate, token.strip())
+            except sqlite3.OperationalError as exc:
+                if not db_busy(exc):
+                    raise
+                log.warning("database busy or unavailable")
+                return await error_response(ApiError("unavailable", "try again shortly"))(scope, receive, send)
         if caller is None:
             response = error_response(ApiError("unauthorized", "a valid token is needed"))
             response.headers["WWW-Authenticate"] = "Bearer"
