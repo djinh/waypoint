@@ -233,6 +233,9 @@ class TmuxAdapter:
     # A pending line that sits in an idle box, exactly as before Enter, for this long is cleared and
     # typed again: shorter, and a pane that redraws late would get a second copy.
     STUCK = 30.0
+    # A recipient's tmux server or session that isn't running is given this long to come back before
+    # the adapter reports undeliverable, rather than waiting out the deliverer's 30-minute limit.
+    GONE = 120.0
 
     def __init__(self, target: str, socket: str | None = None, prefix: str = "[waypoint] ",
                  tmux: str = "tmux", run=None, timeout: float = 5, message: str = "full",
@@ -259,6 +262,10 @@ class TmuxAdapter:
         self._unshown: dict[str, tuple[str, float]] = {}
         # message id -> its typed line that isn't confirmed yet (see GRACE)
         self._checks: dict[str, _Check] = {}
+        # when the recipient's tmux server or session was first seen missing (None while present)
+        self._missing_since: float | None = None
+        # when it was last seen missing, so a stale timer starts over after a quiet gap > GONE
+        self._missing_last: float | None = None
 
     def _subprocess(self, args: list[str]) -> tuple[int, str]:
         try:
@@ -279,10 +286,11 @@ class TmuxAdapter:
         return out if code == 0 else None
 
     def ready(self):
-        """True if the message may be typed now; otherwise RETRY or BUSY.
+        """True if the message may be typed now; otherwise RETRY, BUSY or Undeliverable.
 
         Not ready: no pane, a mode (in copy mode capture-pane still shows the normal screen, but
-        typed keys go to the mode), anything in the input box or no box (RETRY), or a turn running
+        typed keys go to the mode), anything in the input box or no box (RETRY), a missing tmux
+        server or session (RETRY for GONE seconds, then Undeliverable), or a turn running
         (BUSY: a line typed then can lose its Enter, and the session would only read it at the
         end of the turn anyway). Whatever the box holds is never touched, also a line an earlier
         attempt typed: only the attempt that typed a line may clear it. The one exception is a line
@@ -292,7 +300,16 @@ class TmuxAdapter:
         confirmed (GRACE)."""
         if self._clock() < self._hold_until or self._checks:
             return RETRY  # a pending line is settled only by its own re-check: until then, nothing else
-        if self._in_mode():
+        code, out = self._tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}")
+        mode = out.strip() if code == 0 else None
+        if mode in ("0", "1"):
+            self._missing_since = self._missing_last = None
+            if mode == "1":
+                return RETRY
+        else:
+            if code != 127 and self._session_gone():
+                log.warning("recipient session not running for %d s; reporting undeliverable", self.GONE)
+                return Undeliverable("recipient session not running")
             return RETRY
         cap = self.capture()
         if cap is None or input_box(cap) is None:
@@ -303,6 +320,23 @@ class TmuxAdapter:
             return True
         self._tidy(cap)  # emptied or not: type only in the next round, on a fresh look
         return RETRY
+
+    def _session_gone(self) -> bool:
+        """Called after display-message failed (not 127) or gave unexpected output. True once the
+        target's session has been missing for GONE seconds; a gap longer than GONE between missing
+        looks starts the timer over, and exit 127 (tmux timeout or missing binary) is never missing."""
+        session = self.target.split(":", 1)[0]
+        code, _ = self._tmux("has-session", "-t", session)
+        if code == 0:
+            self._missing_since = self._missing_last = None
+            return False
+        if code == 127:
+            return False
+        now = self._clock()
+        if self._missing_since is None or (self._missing_last is not None and now - self._missing_last > self.GONE):
+            self._missing_since = now
+        self._missing_last = now
+        return now - self._missing_since >= self.GONE
 
     def _in_mode(self) -> bool:
         """True if the pane is in a mode (copy mode, a choose list), or tmux can't say. capture-pane

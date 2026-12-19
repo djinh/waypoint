@@ -207,7 +207,9 @@ message kind and the item id, checked against `W-<n>`; anything unexpected gives
 with wp_mine". No client-written text (titles, labels, notes, owners) is ever typed in that mode.
 A `socket` starting with `/` is a socket file (`-S`),
 anything else a socket name (`-L`). Every tmux call has a timeout; a missing
-tmux, server or pane means "try again later". Failure reasons never quote the pane.
+tmux binary or pane means "try again later". If the recipient's tmux server or session is not running
+(checked with `has-session` when `#{pane_in_mode}` fails or gives unexpected output), the adapter reports it undeliverable
+after 2 minutes (`TmuxAdapter.GONE`); a tmux timeout never counts as missing. Failure reasons never quote the pane.
 
 ## The MCP server
 

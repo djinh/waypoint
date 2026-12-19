@@ -94,11 +94,12 @@ class FakeTmux:
     box is empty), and the list of screens isn't advanced: the screens are what the pane shows before
     typing and after each Enter."""
 
-    def __init__(self, screens, fail=(), modes=("0",), echo=True, shows=None, late=0):
+    def __init__(self, screens, fail=(), modes=("0",), echo=True, shows=None, late=0, codes=None):
         self.screens = list(screens)
         self.modes = list(modes)
         self.calls = []
         self.fail = set(fail)
+        self.codes = dict(codes or {})
         self.echo = echo
         self.shows = shows  # what the box shows for the typed text, if not the text itself
         self.late = late  # looks before the typed text shows
@@ -108,6 +109,10 @@ class FakeTmux:
     def __call__(self, args):
         self.calls.append(args)
         verb = args[3] if args[1] in ("-L", "-S") else args[1]
+        if verb in self.codes:
+            code = self.codes[verb]
+            if code != 0:
+                return code, ""
         if verb in self.fail:
             return 1, ""
         if verb == "capture-pane":
@@ -121,7 +126,8 @@ class FakeTmux:
             self.last = self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
             return 0, self.last
         if verb == "display-message":
-            return 0, (self.modes.pop(0) if len(self.modes) > 1 else self.modes[0]) + "\n"
+            m = self.modes.pop(0) if len(self.modes) > 1 else self.modes[0]
+            return 0, (m + "\n") if m else ""
         if verb == "send-keys":
             self.typed = args[-1] if "-l" in args else None
         return 0, ""
@@ -271,6 +277,26 @@ def test_real_tmux_copy_mode_is_not_typed_into(real_pane):
     subprocess.run(["tmux", "-S", sock, "send-keys", "-t", "t", "-X", "cancel"], check=True, timeout=5)
     assert adapter.deliver(DELIVERY) == DELIVERED
     assert "[waypoint] Reminder: W-1 (soak) next line" in wait_for(adapter, "next line")
+
+
+def test_real_tmux_missing_session_on_running_server(tmp_path):
+    if shutil.which("tmux") is None:
+        pytest.skip("tmux not installed")
+    sock = str(tmp_path / "tmux.sock")
+    subprocess.run(["tmux", "-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "sleep 600"],
+                   check=True, timeout=10)
+    try:
+        now = [1000.0]
+        adapter = TmuxAdapter("nosuch:0.0", socket=sock, clock=lambda: now[0])
+        assert adapter.deliver(DELIVERY) == RETRY
+        now[0] += TmuxAdapter.GONE
+        got = adapter.deliver(DELIVERY)
+        assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+        cap = subprocess.run(["tmux", "-S", sock, "capture-pane", "-p", "-t", "t"],
+                             capture_output=True, text=True, check=True, timeout=5).stdout
+        assert cap.strip() == ""
+    finally:
+        subprocess.run(["tmux", "-S", sock, "kill-server"], timeout=10, capture_output=True)
 
 
 # ---------------------------------------------------------------------- HTTP adapters
@@ -1266,3 +1292,207 @@ def test_only_exactly_our_late_line_is_cleared_during_the_grace(screen):
     got = adapter.deliver(DELIVERY)
     assert got == PENDING or (isinstance(got, Undeliverable) and got.reason == "typed, but not submitted")
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
+
+
+# ---------------------------------------------------------------------- a missing session
+
+
+@pytest.mark.parametrize("target,session", [("main:@0.%0", "main"), ("main", "main")])
+def test_missing_session_is_undeliverable_after_gone(target, session):
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter(target, socket="agents-test", run=fake, clock=lambda: now[0])
+    assert adapter.ready() == RETRY
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.ready() == RETRY
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.ready()
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+    got_deliver = adapter.deliver(DELIVERY)
+    assert isinstance(got_deliver, Undeliverable) and got_deliver.reason == "recipient session not running"
+    has_calls = [c for c in fake.calls if "has-session" in c]
+    assert has_calls and all(c == ["tmux", "-L", "agents-test", "has-session", "-t", session] for c in has_calls)
+    assert fake.sent() == []
+
+
+def test_copy_mode_is_retried_forever_without_has_session():
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], modes=("1",))
+    adapter = TmuxAdapter("main:@0.%0", run=fake, clock=lambda: now[0])
+    for _ in range(10):
+        assert adapter.ready() == RETRY
+        assert adapter.deliver(DELIVERY) == RETRY
+        now[0] += TmuxAdapter.GONE
+    assert adapter.deliver(DELIVERY) == RETRY
+    assert [c for c in fake.calls if "has-session" in c] == []
+    # once the session really disappears, the same adapter still reports it after GONE
+    fake.codes = {"display-message": 1, "has-session": 1}
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+@pytest.mark.parametrize("recovery", ["display-message", "has-session"])
+def test_session_found_before_gone_resets_the_timer(recovery):
+    now = [1000.0]
+    fake = FakeTmux([TYPED], codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter("main:@0.%0", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 10
+    assert adapter.deliver(DELIVERY) == RETRY
+    # session is seen again before GONE
+    if recovery == "display-message":
+        fake.codes = {}
+    else:
+        fake.codes = {"display-message": 1, "has-session": 0}
+    assert adapter.deliver(DELIVERY) == RETRY
+    # missing again: timer must start over from here
+    fake.codes = {"display-message": 1, "has-session": 1}
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 10  # past GONE since the first disappearance, but only 10 s since the second
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 11
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+@pytest.mark.parametrize("codes,expect_has_session", [
+    ({"display-message": 127, "has-session": 1}, False),
+    ({"display-message": 1, "has-session": 127}, True),
+])
+def test_tmux_exit_127_is_not_missing(codes, expect_has_session):
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], codes=codes)
+    adapter = TmuxAdapter("main:@0.%0", run=fake, clock=lambda: now[0])
+    for _ in range(10):
+        assert adapter.ready() == RETRY
+        assert adapter.deliver(DELIVERY) == RETRY
+        now[0] += TmuxAdapter.GONE
+    assert adapter.deliver(DELIVERY) == RETRY
+    has_calls = [c for c in fake.calls if "has-session" in c]
+    assert bool(has_calls) is expect_has_session
+    # 127 must not have started the missing timer: real missing still gets a full GONE
+    fake.codes = {"display-message": 1, "has-session": 1}
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+def test_missing_at_first_try_still_waits_for_gone():
+    now = [500.0]
+    fake = FakeTmux([EMPTY], codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter("main", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+def test_missing_session_reason_and_log_never_name_target_or_socket(caplog):
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter("main:@0.%0", socket="/tmp/x/sock", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable)
+    assert got.reason == "recipient session not running"
+    assert "recipient session not running" in caplog.text
+    for secret in ("main:@0.%0", "main", "/tmp/x/sock"):
+        assert secret not in got.reason
+        assert secret not in caplog.text
+    assert ["tmux", "-S", "/tmp/x/sock", "has-session", "-t", "main"] in fake.calls
+
+
+def test_tidy_with_failing_display_message_is_unchanged(caplog):
+    now = [1000.0]
+    adapter = unshown(now)
+    now[0] += TmuxAdapter.HOLD
+    fake = FakeTmux([stuck_box(TYPED_LINE)], codes={"display-message": 1, "has-session": 1})
+    adapter._run = fake
+    assert adapter.tidy() is None
+    now[0] += TmuxAdapter.GONE
+    assert adapter.tidy() is None
+    assert [c for c in fake.calls if "display-message" in c]
+    assert [c for c in fake.calls if "has-session" in c] == []
+    assert "recipient session not running" not in caplog.text
+    # tidy() didn't start the missing timer: deliver() still waits a full GONE
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+def test_empty_display_message_with_missing_session_is_undeliverable_after_gone():
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], modes=("",), codes={"has-session": 1})
+    adapter = TmuxAdapter("main:0.0", socket="agents-test", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+    assert ["tmux", "-L", "agents-test", "has-session", "-t", "main"] in fake.calls
+    assert fake.sent() == []
+
+
+def test_empty_display_message_with_live_session_retries_and_resets_timer():
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], modes=("",), codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter("main:0.0", run=fake, clock=lambda: now[0])
+    # start the missing timer first
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 10
+    assert adapter.deliver(DELIVERY) == RETRY
+    # display-message exits 0 with empty output, while has-session exits 0: RETRY and timer resets
+    fake.codes = {"has-session": 0}
+    assert adapter.deliver(DELIVERY) == RETRY
+    # missing again right after: past GONE from the first start, so only a reset keeps this RETRY
+    fake.codes = {"display-message": 1, "has-session": 1}
+    now[0] += 5
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 10
+    assert adapter.deliver(DELIVERY) == RETRY
+    # odd empty output with live session never reports Undeliverable even after 10 * GONE
+    fake.codes = {"has-session": 0}
+    for _ in range(10):
+        assert adapter.deliver(DELIVERY) == RETRY
+        now[0] += TmuxAdapter.GONE
+    assert adapter.deliver(DELIVERY) == RETRY
+    assert fake.sent() == []
+
+
+def test_missing_timer_starts_over_after_a_quiet_gap():
+    now = [1000.0]
+    fake = FakeTmux([EMPTY], codes={"display-message": 1, "has-session": 1})
+    adapter = TmuxAdapter("main:0.0", run=fake, clock=lambda: now[0])
+    # normal retries every 5 s for GONE still report Undeliverable at GONE
+    assert adapter.deliver(DELIVERY) == RETRY
+    steps = int(TmuxAdapter.GONE // 5)
+    for _ in range(steps - 1):
+        now[0] += 5
+        assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 5
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+    # quiet gap longer than GONE (e.g. 3 hours with no messages), then missing again: starts over
+    now[0] += 3 * 3600
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += TmuxAdapter.GONE - 1
+    assert adapter.deliver(DELIVERY) == RETRY
+    now[0] += 1
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
