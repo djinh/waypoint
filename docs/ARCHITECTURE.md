@@ -167,8 +167,8 @@ marks and variation selectors left out, and composed (NFC) as the box shows it; 
 separator, gets a space after it). Then it looks every second, for up to 8 seconds, until the box
 shows the line (or Claude Code's `[Pasted text #n]`, how it shows a long line; a box that shows only
 the start of the line is waited for), and only then sends
-a separate `Enter`. A line that never shows gets no `Enter` and is reported "typed, but it didn't
-show in the box", and nothing more is typed into that pane for 2 minutes (`TmuxAdapter.HOLD`), so a
+a separate `Enter`. A line that never shows gets no `Enter`, is reported "typed, but it didn't
+show in the box" unless it shows during the grace described below, and nothing more is typed into that pane for 2 minutes (`TmuxAdapter.HOLD`), so a
 session that reads it late doesn't get the next message added to it. If such a line shows up in the
 box later, exactly as typed, in an idle pane and within 30 minutes (`TmuxAdapter.LATE`), the adapter
 clears it: no `Enter` went with it, so it is still unsent, and left there it would block every later
@@ -179,8 +179,15 @@ gets no `Enter` either. After `Enter` it watches the pane, looking every second 
 taken only on evidence: the box is empty, the line waits above the box as a queued message
 ("⎿  Queued"), or the pane turns busy with the line gone from the box (it was idle when the line
 was typed, so the turn is ours). A pane that can't be read or a box with other text is no evidence;
-if the watch ends that way the message is reported "typed, but not confirmed" and nothing more is
-sent. Only if the box still holds exactly what it showed before `Enter`, in an idle pane, for the
+if the watch ends that way, or the line never showed, the message is not reported at once: it stays
+pending for up to 2 minutes (`TmuxAdapter.GRACE`; a loaded machine often shows the evidence seconds
+later), the deliverer asks again every 5 seconds, and the adapter only looks, never types it again.
+Evidence of the kinds above, after `Enter`, settles it as delivered. Exactly the line in an idle box
+is cleared and the message goes again later: at once if it never had an `Enter` (it showed late),
+after 30 seconds (`TmuxAdapter.STUCK`) if it had, so a pane that redraws late doesn't get a second
+copy. The line with someone's text after it is reported and left alone. With no evidence by the end
+of the grace it is reported "typed, but not confirmed" (or "typed, but it didn't show in the box")
+and nothing more is sent. While a line is pending, nothing else is typed into that pane. Only if the box still holds exactly what it showed before `Enter`, in an idle pane, for the
 whole watch does it send `Enter` once more and watch again; if the line is still there, it clears it (`C-u`, which in
 Claude Code deletes back to the start of a screen line only, so it is sent again while what is
 left is the start of the line, at most once per box line and once more, with a look after each;

@@ -1,8 +1,9 @@
 """The deliverer's adapters: how a message reaches a recipient.
 
 An adapter's ``deliver(delivery)`` returns DELIVERED, RETRY (try again later; the deliverer gives
-up after 30 minutes), BUSY (the recipient is working; try again later, give up only after hours) or
-an Undeliverable with a short reason. Reasons never quote pane contents or
+up after 30 minutes), BUSY (the recipient is working; try again later, give up only after hours),
+PENDING (sent, not confirmed yet: call deliver again soon, and the adapter looks again instead of
+sending it again) or an Undeliverable with a short reason. Reasons never quote pane contents or
 URLs. Pane addresses, push URLs and webhook URLs come only from the deliverer's configuration.
 """
 
@@ -27,11 +28,24 @@ BUSY = "busy"
 # the adapter cleared its own line that wasn't taken: try again, but not for a while (the deliverer
 # waits at least a minute, so a pane where Enter keeps failing isn't retyped every few seconds)
 CLEARED = "cleared"
+# typed, but not confirmed yet: the adapter keeps looking for a while (GRACE) before it reports
+PENDING = "pending"
 
 
 @dataclass
 class Undeliverable:
     reason: str
+
+
+@dataclass
+class _Check:
+    """A typed line the adapter couldn't confirm yet: what the box showed (or, if it never showed, what
+    was typed), without whitespace."""
+    ours: str
+    entered: bool  # an Enter went with it
+    reason: str  # reported if the grace ends with no evidence either way
+    until: float
+    stuck_since: float | None = None
 
 
 # ---------------------------------------------------------------------- tmux
@@ -211,6 +225,14 @@ class TmuxAdapter:
     # ... and it is watched for this long: if it shows up in the box later, exactly as typed, in an
     # idle pane, it is cleared (see tidy). A session starting under load can draw it minutes late.
     LATE = 1800.0
+    # A line the watch couldn't confirm (no evidence either way after Enter, or never shown) is not
+    # reported at once: on a loaded machine the pane often shows the evidence seconds later. The
+    # adapter keeps the message pending and looks again each round for this long; only then is it
+    # reported. While a line is pending, nothing else is typed into the pane.
+    GRACE = 120.0
+    # A pending line that sits in an idle box, exactly as before Enter, for this long is cleared and
+    # typed again: shorter, and a pane that redraws late would get a second copy.
+    STUCK = 30.0
 
     def __init__(self, target: str, socket: str | None = None, prefix: str = "[waypoint] ",
                  tmux: str = "tmux", run=None, timeout: float = 5, message: str = "full",
@@ -235,6 +257,8 @@ class TmuxAdapter:
         self._not_taken: dict[str, int] = {}
         # typed lines that never showed in the box (without whitespace) -> (message id, watched until)
         self._unshown: dict[str, tuple[str, float]] = {}
+        # message id -> its typed line that isn't confirmed yet (see GRACE)
+        self._checks: dict[str, _Check] = {}
 
     def _subprocess(self, args: list[str]) -> tuple[int, str]:
         try:
@@ -264,9 +288,10 @@ class TmuxAdapter:
         attempt typed: only the attempt that typed a line may clear it. The one exception is a line
         of ours that never showed while we watched (no Enter went with it) and shows up later,
         exactly as typed, in an idle pane, within LATE seconds: see tidy. After a line of ours that
-        never showed, nothing is typed for HOLD seconds."""
-        if self._clock() < self._hold_until:
-            return RETRY
+        never showed, nothing is typed for HOLD seconds, and nothing while a line of ours waits to be
+        confirmed (GRACE)."""
+        if self._clock() < self._hold_until or self._checks:
+            return RETRY  # a pending line is settled only by its own re-check: until then, nothing else
         if self._in_mode():
             return RETRY
         cap = self.capture()
@@ -314,8 +339,8 @@ class TmuxAdapter:
         if not self._remembered():
             return False
         ours = _squash(box_text(cap) or "")
-        if ours not in self._unshown:
-            return False
+        if ours not in self._unshown or any(c.ours == ours for c in self._checks.values()):
+            return False  # a pending line is the pending check's to handle
         name, _ = self._unshown.pop(ours)
         if not self._clear(ours):
             log.warning("pane %s: %s's line showed in the box late; tried to clear it, but the box isn't "
@@ -327,11 +352,14 @@ class TmuxAdapter:
 
     def settled(self, delivery_id: str) -> None:
         """The deliverer is done with this message: log the last of its not-taken cases, if repeated."""
+        self._checks.pop(delivery_id, None)
         count = self._not_taken.pop(delivery_id, 0)
         if count > 1:
             log.warning("pane %s: %s's line wasn't taken %d times in all", self.target, delivery_id, count)
 
     def deliver(self, delivery: dict):
+        if delivery.get("id") in self._checks:
+            return self._recheck(delivery["id"])  # typed already: look, never type it again
         state = self.ready()
         if state is not True:
             return state
@@ -355,7 +383,7 @@ class TmuxAdapter:
                         self.target, name, self.HOLD)
             self._hold_until = self._clock() + self.HOLD
             self._unshown[_squash(text)] = (name, self._clock() + self.LATE)
-            return Undeliverable("typed, but it didn't show in the box")
+            return self._pending(delivery.get("id", ""), _squash(text), False, "typed, but it didn't show in the box")
         if shown == "":
             log.warning("pane %s: other text showed in the box with %s's line; no Enter", self.target, name)
             return Undeliverable("typed, but not submitted")
@@ -401,13 +429,13 @@ class TmuxAdapter:
                 continue
             text = box_text(cap)
             now = _squash(text) if text is not None else None
+            if now is not None and now != ours and now.startswith(ours):
+                return "added"  # our line still in the box, busy or not: not taken
             if input_is_empty(cap) or queued(cap, ours) or (pane_busy(cap) and now != ours):
                 return "taken"
             if now == ours:
                 # still our line: in a busy pane the turn isn't ours, and no second Enter goes there
                 last = "unsure" if pane_busy(cap) else "stuck"
-            elif now is not None and now.startswith(ours):
-                return "added"
             else:
                 last = "unsure"
         return last
@@ -435,8 +463,7 @@ class TmuxAdapter:
             if seen == "added":
                 return Undeliverable("typed, but not submitted")  # never press Enter on someone's text
             if seen == "unsure":
-                log.warning("pane %s: no sign that %s's line was taken; reported, not retyped", self.target, name)
-                return Undeliverable("typed, but not confirmed")
+                return self._pending(delivery_id, ours, True, "typed, but not confirmed")
             if self._in_mode():
                 # someone is scrolling back (or tmux can't say): never a key into a mode; our line stays
                 log.warning("pane %s: %s's line wasn't taken, and the pane is in a mode; left alone",
@@ -453,6 +480,60 @@ class TmuxAdapter:
             log.warning("pane %s: cleared %s", self.target, why)
         self._not_taken[delivery_id] = self._not_taken.get(delivery_id, 0) + 1
         return CLEARED  # nothing left behind; typed again, but not for a while
+
+    def _pending(self, delivery_id: str, ours: str, entered: bool, reason: str):
+        """Keep looking at a line we couldn't confirm, for GRACE seconds (see _recheck)."""
+        if not delivery_id:
+            return Undeliverable(reason)  # nothing to know it by when it comes again
+        self._checks[delivery_id] = _Check(ours, entered, reason, self._clock() + self.GRACE)
+        return PENDING
+
+    def _recheck(self, delivery_id: str):
+        """Look again at a pending line; never type it again. After Enter it counts as taken on the
+        watch's evidence (an empty box, the line queued above it, or a busy pane without it in the box).
+        Our line with someone's text after it is reported and left alone. Exactly our line in an idle
+        box, for STUCK seconds after Enter, or as soon as a line that never showed shows: cleared
+        (only if it is exactly ours, see _clear), and the message goes again later. A grey suggestion
+        counts as no text, as everywhere (see _ANSI_DIM). No evidence by the end of GRACE: reported."""
+        c = self._checks[delivery_id]
+        now = self._clock()
+        cap = None if self._in_mode() else self.capture()
+        if cap is not None and input_box(cap) is not None:
+            text = box_text(cap)
+            box = _squash(text) if text is not None else None
+            busy = pane_busy(cap)
+            mine = box == c.ours and not busy
+            if box is not None and box != c.ours and box.startswith(c.ours):
+                # first: our line still in the box, busy or not, means it wasn't taken
+                del self._checks[delivery_id]
+                log.warning("pane %s: someone added text to %s's line; reported, left alone",
+                            self.target, delivery_id)
+                return Undeliverable("typed, but not submitted")
+            if c.entered and (input_is_empty(cap) or queued(cap, c.ours) or (busy and box != c.ours)):
+                del self._checks[delivery_id]
+                log.warning("pane %s: %s's line was taken after all; delivered", self.target, delivery_id)
+                return DELIVERED
+            c.stuck_since = (c.stuck_since if c.stuck_since is not None else now) if mine else None
+            if mine and (not c.entered or now - c.stuck_since >= self.STUCK):
+                return self._clear_pending(delivery_id)
+        if now >= c.until:
+            del self._checks[delivery_id]
+            log.warning("pane %s: no sign that %s's line was taken in %d s; reported, not retyped",
+                        self.target, delivery_id, self.GRACE)
+            return Undeliverable(c.reason)
+        return PENDING
+
+    def _clear_pending(self, delivery_id: str):
+        c = self._checks.pop(delivery_id)
+        self._unshown.pop(c.ours, None)
+        how = "after Enter" if c.entered else "late, with no Enter"
+        if not self._clear(c.ours):
+            log.warning("pane %s: %s's line still sat in the box %s; tried to clear it, but the box isn't "
+                        "empty; left alone", self.target, delivery_id, how)
+            return Undeliverable("typed, but not submitted")
+        log.warning("pane %s: %s's line still sat in the box %s; cleared, trying again in a minute",
+                    self.target, delivery_id, how)
+        return CLEARED
 
     def _clear(self, ours: str) -> bool:
         """Clear our own line from the box; True once the box is empty. Claude Code's C-u deletes only

@@ -20,8 +20,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .adapters import (BUSY, CLEARED, DELIVERED, MESSAGE_MODES, RETRY, PushAdapter, TmuxAdapter, Undeliverable,
-                       WebhookAdapter)
+from .adapters import (BUSY, CLEARED, DELIVERED, MESSAGE_MODES, PENDING, RETRY, PushAdapter, TmuxAdapter,
+                       Undeliverable, WebhookAdapter)
 from .client import ApiFailure, Unavailable, WaypointClient, read_token
 
 log = logging.getLogger("waypoint.deliver")
@@ -109,6 +109,10 @@ class Deliverer:
                 except Exception as exc:  # an adapter bug must not stop the deliverer
                     log.error("adapter failed on %s: %s", did, type(exc).__name__)
                     result = RETRY
+            if result == PENDING:
+                # sent, not confirmed yet: the adapter looks again next time (for a bounded while)
+                p.next_try = now + RETRY_SECONDS
+                continue
             if result in (BUSY, RETRY, CLEARED):
                 if result == BUSY:
                     p.ever_busy, p.blocked_since = True, None

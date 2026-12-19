@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from waypoint.adapters import (_ANSI, _RULE, DELIVERED, RETRY, PushAdapter, TmuxAdapter, Undeliverable, WebhookAdapter,
+from waypoint.adapters import (_ANSI, _RULE, DELIVERED, PENDING, RETRY, PushAdapter, TmuxAdapter, Undeliverable, WebhookAdapter,
                                input_box, input_is_empty, one_line)
 
 GREY = "\x1b[38;5;245m"
@@ -537,6 +537,15 @@ TYPED_LINE = "[waypoint] Reminder: W-1 (soak) next line"
 LOOKS = int(TmuxAdapter.DEFAULT_WATCH)  # looks per watch when the settle wait is 0 (as in tests)
 
 
+def after_grace(adapter, got, delivery=None):
+    """A line the adapter couldn't confirm is pending first; looked at again once GRACE is over,
+    it is reported (or settled, if the pane shows evidence by then)."""
+    assert got == PENDING
+    end = adapter._clock() + TmuxAdapter.GRACE
+    adapter._clock = lambda: end
+    return adapter.deliver(delivery or DELIVERY)
+
+
 def test_enter_that_didnt_take_is_sent_once_more():
     idle = status_pane(IDLE_STATUS[0])
     stuck = status_pane(IDLE_STATUS[0], box=f"❯ {TYPED_LINE}")
@@ -573,7 +582,8 @@ def test_other_text_in_the_box_after_enter_is_no_sign_of_taken():
     idle = status_pane(IDLE_STATUS[0])
     other = status_pane(IDLE_STATUS[0], box="❯ something else")
     fake = FakeTmux([idle, idle, other])
-    got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
+    adapter = TmuxAdapter("main", run=fake)
+    got = after_grace(adapter, adapter.deliver(DELIVERY))
     assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
 
@@ -734,8 +744,19 @@ def test_a_turn_with_our_line_still_in_the_box_is_not_ours():
     means some other turn. Not delivered, and no second Enter into a busy pane."""
     idle = status_pane(IDLE_STATUS[0])
     fake = FakeTmux([idle, idle, status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE}")])
-    got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
+    adapter = TmuxAdapter("main", run=fake)
+    got = after_grace(adapter, adapter.deliver(DELIVERY))
     assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+
+
+def test_a_busy_pane_with_our_line_and_more_in_the_box_is_not_taken():
+    """Busy with our line gone from the box means the turn is ours; busy with our line still there and
+    someone's text after it does not: never delivered, and nothing more is sent."""
+    idle = status_pane(IDLE_STATUS[0])
+    fake = FakeTmux([idle, idle, status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE} and more")])
+    got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
 
 
@@ -794,14 +815,16 @@ def test_a_line_that_never_shows_gets_no_enter_and_holds_the_pane(caplog):
     idle = status_pane(IDLE_STATUS[0])
     fake = FakeTmux([idle], echo=False)
     adapter = TmuxAdapter("main", run=fake, clock=lambda: now[0])
-    got = adapter.deliver(DELIVERY)
-    assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
+    assert adapter.deliver(DELIVERY) == PENDING
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE]  # no Enter
     assert "D-7's line didn't show in the box" in caplog.text and TYPED_LINE not in caplog.text
     # the next message for that pane: the box still looks empty, but nothing is typed
     assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == RETRY
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
-    now[0] += TmuxAdapter.HOLD  # the line was lost after all: the pane is free again
+    now[0] += TmuxAdapter.HOLD  # the line was lost after all: reported, and the pane is free again
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
     fake.echo, fake.typed = True, None
     assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == DELIVERED
 
@@ -858,7 +881,8 @@ def test_a_pane_that_cant_be_read_after_enter_is_not_taken():
             return 1, ""
         return real(args)
 
-    got = TmuxAdapter("main", run=run).deliver(DELIVERY)
+    adapter = TmuxAdapter("main", run=run)
+    got = after_grace(adapter, adapter.deliver(DELIVERY))
     assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
 
 
@@ -912,7 +936,8 @@ def test_a_box_that_shows_the_start_of_our_line_is_waited_for():
 def test_a_box_that_never_shows_more_than_the_start_is_like_never_shown():
     idle = status_pane(IDLE_STATUS[0])
     fake = FakeTmux([idle], shows=TYPED_LINE[:15])
-    got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
+    adapter = TmuxAdapter("main", run=fake)
+    got = after_grace(adapter, adapter.deliver(DELIVERY))
     assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
 
@@ -970,8 +995,11 @@ def test_the_clear_sends_nothing_unless_the_box_holds_exactly_our_line(caplog):
 # ---------------------------------------------------------------------- a line that shows after it was reported
 
 def unshown(now):
-    """An adapter whose typing of DELIVERY's line never showed in the box (reported, no Enter)."""
+    """An adapter whose typing of DELIVERY's line never showed in the box, not even during the grace
+    (reported, no Enter). `now` ends at the end of the grace, also the end of the hold."""
     adapter = TmuxAdapter("main", run=FakeTmux([status_pane(IDLE_STATUS[0])], echo=False), clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == PENDING
+    now[0] += TmuxAdapter.GRACE
     got = adapter.deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
     return adapter
@@ -997,10 +1025,10 @@ def test_a_line_that_shows_after_it_was_reported_is_cleared_and_the_next_message
 
 def test_tidy_clears_it_with_no_message_waiting():
     """The next message may come hours later: the deliverer calls
-    tidy() every round, so the line goes as soon as it shows, also during the hold."""
+    tidy() every round, so the line goes as soon as it shows."""
     now = [1000.0]
     adapter = unshown(now)
-    now[0] += 30  # still in the hold: nothing is typed, but our own late line may go
+    now[0] += 30
     late = stuck_box(TYPED_LINE)
     fake = FakeTmux([late, late, status_pane(IDLE_STATUS[0])])
     adapter._run = fake
@@ -1062,3 +1090,179 @@ def test_a_late_clear_that_stops_halfway_is_not_tried_again(caplog):
     adapter.tidy()
     assert adapter.deliver(DELIVERY) == RETRY
     assert [a[-1] for a in fake.sent()] == ["C-u"]
+
+
+# ---------------------------------------------------------------------- a line not confirmed at once: a grace
+
+GREY_ONLY = status_pane(IDLE_STATUS[0], box="\x1b[39m❯ \x1b[38;5;240mgo ahead with the next step\x1b[39m")
+BUSY_OURS = status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE}")
+
+
+def unsure(now, screens=None):
+    """An adapter and its fake tmux after Enter on DELIVERY's line with no evidence either way during
+    the watch (a busy pane that still shows our line): pending, not reported."""
+    idle = status_pane(IDLE_STATUS[0])
+    fake = FakeTmux([idle, idle, BUSY_OURS])
+    adapter = TmuxAdapter("main", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == PENDING
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    if screens is not None:
+        fake.screens = list(screens)
+    return adapter, fake
+
+
+@pytest.mark.parametrize("screen", [
+    status_pane(IDLE_STATUS[0]),                                    # the box is empty now
+    GREY_ONLY,                                                      # empty but for a grey suggestion
+    queued_pane(),                                                  # our line waits above the box
+    status_pane(BUSY_STATUS[0], box="❯ something typed since"),      # busy, our line gone from the box
+])
+def test_a_line_taken_late_is_delivered_not_reported(screen, caplog):
+    """Under load (about 6.6) two lines were reported "not confirmed" that the sessions had taken: they
+    answered within the minute. A later look shows the evidence: delivered, and nothing is typed again."""
+    now = [1000.0]
+    adapter, fake = unsure(now, [screen])
+    now[0] += 5
+    assert adapter.deliver(DELIVERY) == DELIVERED
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    assert "D-7's line was taken after all" in caplog.text and "reported" not in caplog.text
+
+
+def test_while_a_line_is_pending_nothing_else_is_typed_into_the_pane():
+    now = [1000.0]
+    adapter, fake = unsure(now)
+    fake.screens, fake.typed = [status_pane(IDLE_STATUS[0])], None
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == RETRY
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    now[0] += TmuxAdapter.GRACE
+    # the grace is over, but until D-7's own re-check settles it, nothing else is typed: the new
+    # line's evidence (an empty box after its Enter) must not count for D-7
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == RETRY
+    fake.screens = [BUSY_OURS]
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
+    fake.screens = [status_pane(IDLE_STATUS[0])]
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == DELIVERED
+
+
+def test_the_deliverer_giving_up_ends_the_check():
+    now = [1000.0]
+    adapter, fake = unsure(now)
+    adapter.settled("D-7")
+    fake.screens, fake.typed = [status_pane(IDLE_STATUS[0])], None
+    assert adapter.deliver(dict(DELIVERY, id="D-8", text="W-9 is due")) == DELIVERED
+
+
+def test_a_pending_line_still_in_an_idle_box_is_cleared_after_a_while(caplog):
+    """Exactly our line, idle, after Enter: not cleared at the first look (a pane that redraws late
+    would get a second copy), only once it sat there for STUCK seconds; then typed again later."""
+    now = [1000.0]
+    adapter, fake = unsure(now, [stuck_box(TYPED_LINE)])
+    now[0] += 5
+    assert adapter.deliver(DELIVERY) == PENDING
+    now[0] += TmuxAdapter.STUCK - 1
+    assert adapter.deliver(DELIVERY) == PENDING
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    now[0] += 1
+    fake.screens = [stuck_box(TYPED_LINE)] * 2 + [status_pane(IDLE_STATUS[0])]  # look, look before C-u, after
+    assert adapter.deliver(DELIVERY) == CLEARED
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter", "C-u"]
+    assert "D-7's line still sat in the box after Enter; cleared" in caplog.text
+
+
+def test_a_stuck_look_that_changes_starts_the_wait_over():
+    now = [1000.0]
+    adapter, fake = unsure(now, [stuck_box(TYPED_LINE), BUSY_OURS, stuck_box(TYPED_LINE)])
+    for _ in range(3):
+        assert adapter.deliver(DELIVERY) == PENDING
+        now[0] += TmuxAdapter.STUCK - 1
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+
+
+@pytest.mark.parametrize("screen", [
+    stuck_box(f"{TYPED_LINE} and more"),                                  # someone added text
+    status_pane(IDLE_STATUS[0], box=f"❯ {TYPED_LINE}\x1b[1m more\x1b[0m"),  # ...not in grey: real text
+    status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE} and more"),           # ...in a busy pane: not taken
+])
+def test_our_pending_line_with_text_after_it_is_reported_and_left_alone(screen, caplog):
+    now = [1000.0]
+    adapter, fake = unsure(now, [screen])
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    assert "someone added text to D-7's line" in caplog.text
+
+
+@pytest.mark.parametrize("screen", [
+    stuck_box("please look at the failing test"),  # someone's text instead
+    BUSY_OURS,                                     # a turn runs with our line in the box
+    NO_BOX,                                        # a dialog
+])
+def test_no_evidence_for_the_whole_grace_is_reported_with_no_more_keys(screen, caplog):
+    now = [1000.0]
+    adapter, fake = unsure(now, [screen])
+    for _ in range(int(TmuxAdapter.GRACE // 5) - 1):
+        now[0] += 5
+        assert adapter.deliver(DELIVERY) == PENDING
+    now[0] += 5
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+    assert "no sign that D-7's line was taken in 120 s; reported" in caplog.text
+
+
+def test_a_pending_line_gets_no_key_into_a_mode():
+    now = [1000.0]
+    adapter, fake = unsure(now, [stuck_box(TYPED_LINE)])
+    fake.modes = ["1"]
+    now[0] += TmuxAdapter.STUCK
+    assert adapter.deliver(DELIVERY) == PENDING
+    now[0] += TmuxAdapter.GRACE
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not confirmed"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+
+
+def never_shown(now):
+    fake = FakeTmux([status_pane(IDLE_STATUS[0])], echo=False)
+    adapter = TmuxAdapter("main", run=fake, clock=lambda: now[0])
+    assert adapter.deliver(DELIVERY) == PENDING
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
+    return adapter, fake
+
+
+@pytest.mark.parametrize("late", [
+    stuck_box(TYPED_LINE),
+    status_pane(IDLE_STATUS[0], box=f"❯ {TYPED_LINE}\x1b[38;5;240m and a suggestion\x1b[39m"),  # grey: no text
+])
+def test_a_line_that_shows_late_during_the_grace_is_cleared_and_sent_again_unreported(late, caplog):
+    """The line that never showed showed 9 s after it was reported, and was cleared. Now it is not
+    reported: cleared as it shows (no Enter went with it), and the message goes again later."""
+    now = [1000.0]
+    adapter, fake = never_shown(now)
+    now[0] += 9
+    fake.screens, fake.echo = [late, late, status_pane(IDLE_STATUS[0])], True
+    adapter.tidy()  # the pending check handles it, not tidy
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE]
+    fake.typed = None
+    assert adapter.deliver(DELIVERY) == CLEARED
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "C-u"]
+    assert "D-7's line still sat in the box late, with no Enter; cleared" in caplog.text
+    assert "reported" not in caplog.text
+    now[0] += TmuxAdapter.HOLD
+    assert adapter.deliver(DELIVERY) == DELIVERED
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "C-u", TYPED_LINE, "Enter"]
+
+
+@pytest.mark.parametrize("screen", [
+    stuck_box(f"{TYPED_LINE} and more"),               # someone typed after it
+    status_pane(BUSY_STATUS[0], box=f"❯ {TYPED_LINE}"),  # a turn runs
+    stuck_box(TYPED_LINE[:20]),                          # only the start of it
+])
+def test_only_exactly_our_late_line_is_cleared_during_the_grace(screen):
+    now = [1000.0]
+    adapter, fake = never_shown(now)
+    fake.screens, fake.typed = [screen], None
+    got = adapter.deliver(DELIVERY)
+    assert got == PENDING or (isinstance(got, Undeliverable) and got.reason == "typed, but not submitted")
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE]

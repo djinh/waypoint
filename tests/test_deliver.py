@@ -419,3 +419,19 @@ def test_every_round_lets_adapters_tidy_and_a_failing_tidy_is_logged(caplog):
     assert calls == [1, 1] and client.acks == [("D-1", {"result": "delivered"})]
     assert "adapter tidy failed for agent-a: RuntimeError" in caplog.text
     assert "must not be logged" not in caplog.text
+
+
+def test_a_pending_message_is_looked_at_again_and_not_confirmed_until_settled():
+    from waypoint.adapters import PENDING
+    client, clock, adapter, d = setup(PENDING, PENDING, DELIVERED)
+    client.batches = [[msg()]]
+    round_(d)
+    assert client.acks == []
+    clock.t += 4
+    round_(d)
+    assert adapter.seen == ["D-1"]  # looked at every few seconds, not in a tight loop
+    clock.t += 1
+    round_(d)
+    clock.t += 5
+    round_(d)
+    assert adapter.seen == ["D-1", "D-1", "D-1"] and client.acks == [("D-1", {"result": "delivered"})]
