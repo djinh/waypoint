@@ -642,6 +642,30 @@ def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp
     assert "belongs to another mailbox" in warn.getMessage()
 
 
+def test_the_open_item_of_another_mailbox_is_not_followed(setup, srv, server, tokens, store, who):
+    """Review nit 10: a state file of another mailbox drops its open item; it is not read, nor waited on."""
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    w.round()
+    [item] = open_items(store, who)
+    assert w.state.open_item == item["id"]
+
+    class Recording(WaypointClient):
+        def request(self, method, path, *a, **kw):
+            calls.append((method, path))
+            return super().request(method, path, *a, **kw)
+
+    calls = []
+    w2 = make(client=Recording(server.base, tokens["agent-c"], timeout=10), mailbox="Archive")
+    assert w2.state.open_item == item["id"]  # same file, written by the INBOX watcher
+    w2.round()
+    assert w2.state.open_item is None
+    assert ("GET", f"/v1/items/{item['id']}") not in calls
+    assert imapwatch.load_state(w2.cfg.state_path()).open_item is None
+
+
 def test_watchers_of_two_mailboxes_keep_their_own_state_by_default(setup, srv, store, who, tmp_path,
                                                                      monkeypatch):
     """Review finding 2: a copied config without [state] file must not share one state file."""
