@@ -32,7 +32,7 @@ PASSWORD = "s3cret-pass phrase"
 ROOT = Path(__file__).resolve().parent.parent
 
 # Commands a read-only watcher may send; anything else on the fake fails the test.
-ALLOWED = {"LOGIN", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT", "CLOSE", "LOGOUT"}
+ALLOWED = {"CAPABILITY", "LOGIN", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT", "CLOSE", "LOGOUT"}
 
 
 class FakeServer:
@@ -47,7 +47,8 @@ class FakeServer:
         self.fail_connect = 0
         self.fail_status = 0
         self.login_ok = True
-        self.caps = ("IMAP4REV1", "UNSELECT")
+        self.caps = ("IMAP4REV1", "UNSELECT")  # what imaplib saw before login
+        self.caps_after_login = b"IMAP4rev1 UNSELECT IDLE"  # what CAPABILITY answers once logged in
         self.contexts: list[ssl.SSLContext] = []
         self.search_answer: bytes | None = None  # a raw UID SEARCH answer, to play a hostile server
         self.on_examine = None  # called at EXAMINE: mail that arrives between STATUS and SEARCH
@@ -86,6 +87,10 @@ class FakeIMAP:
             # a server may well quote what it got; the watcher must not pass that on
             raise imaplib.IMAP4.error(f"[AUTHENTICATIONFAILED] no user {user} with {password}")
         return "OK", [b"LOGIN completed"]
+
+    def capability(self):
+        self._rec("CAPABILITY")
+        return "OK", [self.srv.caps_after_login]
 
     def status(self, mailbox, names):
         self._rec("STATUS")
@@ -404,12 +409,24 @@ def test_only_read_only_commands_and_never_select(setup, srv, store, who):
 
 def test_close_is_used_without_unselect(setup, srv):
     make, clock = setup
-    srv.caps = ("IMAP4REV1",)
+    srv.caps, srv.caps_after_login = ("IMAP4REV1",), b"IMAP4rev1 IDLE"
     w = make()
     w.round()
     srv.deliver()
     w.round()
     assert "CLOSE" in srv.commands and "UNSELECT" not in srv.commands
+
+
+def test_unselect_advertised_only_after_login_is_used(setup, srv):
+    """imaplib keeps the capabilities of the greeting; many servers name UNSELECT only once logged in."""
+    make, clock = setup
+    srv.caps, srv.caps_after_login = ("IMAP4REV1",), b"IMAP4rev1 UNSELECT"
+    w = make()
+    w.round()
+    srv.deliver()
+    w.round()
+    assert srv.commands[:2] == ["LOGIN", "CAPABILITY"]
+    assert "UNSELECT" in srv.commands and "CLOSE" not in srv.commands
 
 
 def test_item_text_holds_counts_and_times_only():
@@ -777,7 +794,7 @@ def test_check_ok(tmp_path, server, tokens, store, who, srv, capsys):
     assert "configuration OK" in out.out and PASSWORD not in out.out + out.err
     # review finding 5: an agent can't look clients up, so --check must not claim the owner is fine
     assert "owner agent-a not checked: it must be an existing agent or human" in out.out
-    assert srv.commands == ["LOGIN", "STATUS", "LOGOUT"]
+    assert srv.commands == ["LOGIN", "CAPABILITY", "STATUS", "LOGOUT"]
     assert not (tmp_path / "state.json").exists()  # --check changes nothing
     assert store.list_items(owner="agent-a")[0] == []
 
@@ -918,7 +935,8 @@ def test_tls_with_its_ca_file_works_read_only(tls_server, tmp_path):
     assert mb.status() == (99, 12)
     assert mb.count_from(10) == (2, 11)
     mb.drop()
-    assert srv.commands == ["CAPABILITY", "LOGIN", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT", "LOGOUT"]
+    assert srv.commands == ["CAPABILITY", "LOGIN", "CAPABILITY", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT",
+                            "LOGOUT"]
 
 
 def test_tls_host_name_must_match(tls_server, tmp_path):

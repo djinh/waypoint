@@ -220,10 +220,12 @@ its own token), like the deliverer; `waypointd` never opens a connection to a ma
 
 **The mailbox, read-only.** It keeps one TLS connection (`imaplib.IMAP4_SSL`, the default SSL
 context: certificate and host name verified, TLS 1.2 or later; `ca_file` replaces the system's CAs,
-it never turns verification off). Each round, every `poll`, it asks `STATUS (UIDNEXT UIDVALIDITY)`,
-which needs no selected mailbox. Only when it is about to create an item does it count the new
-messages: `EXAMINE` (read-only), `UID SEARCH UID n:*` (UIDs only), then `UNSELECT`, or `CLOSE`, which
-removes nothing after `EXAMINE`. It never sends `SELECT`, `FETCH`, `STORE`, `COPY` or `EXPUNGE`: no
+it never turns verification off). After `LOGIN` it asks `CAPABILITY` once (imaplib keeps only the
+greeting's list, and many servers name `UNSELECT` only to a logged-in client). Each round, every
+`poll`, it asks `STATUS (UIDNEXT UIDVALIDITY)`, which needs no selected mailbox. Only when it is
+about to create an item does it count the new messages: `EXAMINE` (read-only), `UID SEARCH UID n:*`
+(UIDs only), then `UNSELECT` if the server names it, otherwise `CLOSE`, which removes nothing after
+`EXAMINE` (RFC 3501, 6.4.2). It never sends `SELECT`, `FETCH`, `STORE`, `COPY` or `EXPUNGE`: no
 header or body is read, no flag changes, so mail content, which is untrusted, never reaches Waypoint.
 Every call has a 30-second timeout. A failure drops the connection; a kept connection that fails is
 replaced once at once (the server closed it meanwhile), otherwise the watcher waits 30 seconds,

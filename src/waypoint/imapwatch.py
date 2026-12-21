@@ -232,6 +232,7 @@ class Mailbox:
         self._connect = connect
         self._ctx = ssl_context
         self.conn = None
+        self.caps: set[str] = set()  # the server's capabilities once logged in
 
     def __repr__(self) -> str:  # never show the password
         return "Mailbox()"
@@ -266,6 +267,9 @@ class Mailbox:
             raise MailUnavailable(f"connect: {type(exc).__name__}") from None
         self.conn = conn
         self._step("login", conn.login, self.cfg.user, self._password)
+        # imaplib keeps the capabilities of the greeting; many servers name UNSELECT only after login
+        data = self._step("capability", conn.capability)
+        self.caps = set(b" ".join(d for d in data if isinstance(d, bytes)).decode("ascii", "replace").upper().split())
         return conn
 
     def drop(self) -> None:
@@ -321,8 +325,7 @@ class Mailbox:
                 uids.append(int(token))
         finally:
             if self.conn is conn:
-                caps = getattr(conn, "capabilities", ()) or ()
-                if "UNSELECT" in caps:
+                if "UNSELECT" in self.caps:
                     self._step("unselect", conn.unselect)
                 else:
                     self._step("close", conn.close)  # after EXAMINE, CLOSE removes nothing (RFC 3501)
