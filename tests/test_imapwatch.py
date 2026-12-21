@@ -1,0 +1,763 @@
+"""waypoint-imap-watch: baseline, one open item at a time, the gap, read-only IMAP, outages,
+the state file, the configuration and its private files, --check, and TLS verification.
+
+The mail server is a fake: an object standing in for imaplib.IMAP4_SSL, and for TLS a small IMAP
+server on 127.0.0.1 with a certificate made for the test. No network, no real account."""
+
+from __future__ import annotations
+
+import imaplib
+import json
+import logging
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from waypoint import imapwatch
+from waypoint.client import Unavailable, WaypointClient
+from waypoint.imapwatch import Config, MailUnavailable, Mailbox, State, Watcher
+from waypoint.timeutil import fmt
+
+T0 = datetime(2026, 3, 10, 9, 30, tzinfo=timezone.utc)  # the server fixture's clock starts here too
+PASSWORD = "s3cret-pass phrase"
+ROOT = Path(__file__).resolve().parent.parent
+
+# Commands a read-only watcher may send; anything else on the fake fails the test.
+ALLOWED = {"LOGIN", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT", "CLOSE", "LOGOUT"}
+
+
+class FakeServer:
+    """The mailbox behind the fake imaplib: UIDs, UIDVALIDITY, failures to inject, commands seen."""
+
+    def __init__(self):
+        self.uidvalidity = 7
+        self.uids = [1, 2, 3]
+        self.next_uid = 4
+        self.commands: list[str] = []
+        self.connects = 0
+        self.fail_connect = 0
+        self.fail_status = 0
+        self.login_ok = True
+        self.caps = ("IMAP4REV1", "UNSELECT")
+        self.contexts: list[ssl.SSLContext] = []
+
+    def deliver(self, n=1):
+        for _ in range(n):
+            self.uids.append(self.next_uid)
+            self.next_uid += 1
+
+    def connect(self, host, port, ssl_context=None, timeout=None):
+        assert timeout and timeout > 0, "every connection has a timeout"
+        self.connects += 1
+        self.contexts.append(ssl_context)
+        if self.fail_connect:
+            self.fail_connect -= 1
+            raise ConnectionRefusedError()
+        return FakeIMAP(self)
+
+
+class FakeIMAP:
+    def __init__(self, srv: FakeServer):
+        self.srv = srv
+        self.capabilities = srv.caps
+        self.selected = False
+        self.dead = False
+
+    def _rec(self, cmd):
+        assert cmd in ALLOWED, f"the watcher sent {cmd}"
+        if self.dead:
+            raise imaplib.IMAP4.abort("socket error: EOF")
+        self.srv.commands.append(cmd)
+
+    def login(self, user, password):
+        self._rec("LOGIN")
+        if not self.srv.login_ok:
+            # a server may well quote what it got; the watcher must not pass that on
+            raise imaplib.IMAP4.error(f"[AUTHENTICATIONFAILED] no user {user} with {password}")
+        return "OK", [b"LOGIN completed"]
+
+    def status(self, mailbox, names):
+        self._rec("STATUS")
+        assert not self.selected, "STATUS on a selected mailbox"
+        assert names == "(UIDNEXT UIDVALIDITY)"
+        if self.srv.fail_status:
+            self.srv.fail_status -= 1
+            self.dead = True
+            raise imaplib.IMAP4.abort("socket error: EOF")
+        return "OK", [f'{mailbox} (UIDNEXT {self.srv.next_uid} UIDVALIDITY {self.srv.uidvalidity})'.encode()]
+
+    def select(self, mailbox="INBOX", readonly=False):
+        assert readonly is True, "only EXAMINE (read-only), never SELECT"
+        self._rec("EXAMINE")
+        self.selected = True
+        return "OK", [str(len(self.srv.uids)).encode()]
+
+    def uid(self, command, *args):
+        assert command == "SEARCH" and self.selected
+        self._rec("UID SEARCH")
+        first = int(re.fullmatch(r"UID (\d+):\*", args[0]).group(1))
+        found = [u for u in self.srv.uids if u >= first]
+        if not found and self.srv.uids:
+            found = [max(self.srv.uids)]  # "n:*" matches the highest UID even below n
+        return "OK", [" ".join(map(str, found)).encode()]
+
+    def unselect(self):
+        self._rec("UNSELECT")
+        self.selected = False
+        return "OK", [b""]
+
+    def close(self):
+        self._rec("CLOSE")
+        self.selected = False
+        return "OK", [b""]
+
+    def logout(self):
+        self._rec("LOGOUT")
+        return "BYE", [b""]
+
+    def __getattr__(self, name):  # fetch, store, expunge, copy, append, ...: never
+        raise AssertionError(f"the watcher used imaplib's {name}()")
+
+
+class Clock:
+    def __init__(self, t=T0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, **kw):
+        self.t += timedelta(**kw)
+
+
+def private(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(0o600)
+    return path
+
+
+def make_cfg(tmp_path, **kw) -> Config:
+    base = dict(url="http://127.0.0.1:1", token_file=str(tmp_path / "w.token"), host="imap.example.org",
+                user="agent-a", password_file=str(tmp_path / "imap.pass"), owner="agent-a", track="release",
+                state_file=str(tmp_path / "state" / "imap-watch.json"))
+    base.update(kw)
+    return Config(**base)
+
+
+@pytest.fixture
+def srv():
+    return FakeServer()
+
+
+@pytest.fixture
+def setup(tmp_path, server, tokens, tracks, srv):
+    """A watcher (client agent-c) for agent-a on track release, against the real API on loopback."""
+    clock = Clock()
+
+    def make(client=None, **kw):
+        cfg = make_cfg(tmp_path, url=server.base, **kw)
+        c = client or WaypointClient(server.base, tokens["agent-c"], timeout=10)
+        return Watcher(cfg, c, Mailbox(cfg, PASSWORD, connect=srv.connect), clock=clock,
+                       state=imapwatch.load_state(cfg.state_file))
+
+    return make, clock
+
+
+def open_items(store, who):
+    items, _ = store.list_items(owner="agent-a", track="release")
+    return items
+
+
+def close(store, who, iid):
+    store.patch_item(who("agent-a"), iid, {"state": "done", "note": "read it"})
+
+
+# ---------------------------------------------------------------------- the rules
+
+
+def test_first_start_takes_a_baseline_and_creates_nothing(setup, srv, store, who, tmp_path):
+    make, clock = setup
+    w = make()
+    w.round()
+    assert open_items(store, who) == []
+    st = json.loads((tmp_path / "state" / "imap-watch.json").read_text())
+    assert st["uidvalidity"] == 7 and st["uidnext"] == 4 and st["open_item"] is None
+    assert st["since"] == fmt(T0)
+    assert (tmp_path / "state" / "imap-watch.json").stat().st_mode & 0o777 == 0o600
+    assert user_and_host_absent(tmp_path / "state" / "imap-watch.json")
+    w.round()  # nothing new
+    assert open_items(store, who) == []
+
+
+def user_and_host_absent(path: Path) -> bool:
+    text = path.read_text()
+    return "example.org" not in text and "agent-a" not in text
+
+
+def test_new_mail_creates_one_item_with_a_wake_up(setup, srv, store, who):
+    make, clock = setup
+    w = make(wake=timedelta(minutes=2))
+    w.round()
+    srv.deliver(3)
+    clock.advance(minutes=10)
+    w.round()
+    [it] = open_items(store, who)
+    assert it["owner"] == "agent-a" and it["track"] == "release" and it["kind"] == "task"
+    assert it["title"] == "New mail to read" and it["note"] == "3 new since 09:30 UTC"
+    assert it["created_by"] == "agent-c"
+    assert it["wake_at"] == fmt(T0 + timedelta(minutes=12))
+    assert w.state.open_item == it["id"] and w.state.uidnext == 7
+
+
+def test_more_mail_while_the_item_is_open_does_nothing(setup, srv, store, who):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    w.round()
+    srv.commands.clear()
+    for _ in range(3):
+        srv.deliver()
+        clock.advance(minutes=30)
+        w.round()
+    assert len(open_items(store, who)) == 1
+    assert "EXAMINE" not in srv.commands  # only STATUS while an item is open
+
+
+def test_after_close_mail_since_creation_gives_a_new_item_after_the_gap(setup, srv, store, who):
+    make, clock = setup
+    w = make(min_gap=timedelta(minutes=10))
+    w.round()
+    srv.deliver()
+    w.round()
+    [first] = open_items(store, who)
+    clock.advance(minutes=1)
+    srv.deliver(2)  # while it is open
+    w.round()
+    close(store, who, first["id"])
+    clock.advance(minutes=2)  # 3 minutes after the first item: inside the gap
+    w.round()
+    assert open_items(store, who) == [] and w.state.open_item is None
+    clock.advance(minutes=7)  # 10 minutes after
+    w.round()
+    [second] = open_items(store, who)
+    assert second["id"] != first["id"]
+    assert second["note"] == "2 new since 09:30 UTC"  # counted from the first item's creation
+
+
+def test_closed_with_no_mail_since_gives_nothing(setup, srv, store, who):
+    make, clock = setup
+    w = make(min_gap=timedelta(0))
+    w.round()
+    srv.deliver()
+    w.round()
+    [it] = open_items(store, who)
+    close(store, who, it["id"])
+    clock.advance(hours=1)
+    w.round()
+    w.round()
+    assert open_items(store, who) == [] and w.state.open_item is None
+
+
+def test_a_dropped_or_vanished_item_counts_as_closed(setup, srv, store, who):
+    make, clock = setup
+    w = make(min_gap=timedelta(0))
+    w.round()
+    srv.deliver()
+    w.round()
+    [it] = open_items(store, who)
+    store.patch_item(who("agent-a"), it["id"], {"state": "dropped", "note": "not needed"})
+    srv.deliver()
+    w.round()
+    [again] = open_items(store, who)
+    assert again["id"] != it["id"]
+    w.state.open_item = "W-999"  # no such item
+    srv.deliver()
+    store.patch_item(who("agent-a"), again["id"], {"state": "done"})
+    w.round()
+    assert w.state.open_item not in (None, "W-999", again["id"])
+
+
+def test_uidvalidity_change_takes_a_new_baseline(setup, srv, store, who):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.uidvalidity = 8
+    srv.uids, srv.next_uid = [1, 2], 3  # renumbered
+    w.round()
+    assert open_items(store, who) == [] and w.state.uidvalidity == 8 and w.state.uidnext == 3
+    srv.deliver()
+    w.round()
+    assert len(open_items(store, who)) == 1
+
+
+def test_mail_that_is_gone_again_gives_no_item(setup, srv, store, who):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver(2)
+    srv.uids = [1, 2, 3]  # moved elsewhere before the watcher looked
+    w.round()
+    assert open_items(store, who) == [] and w.state.uidnext == 6
+
+
+def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who, tokens, server):
+    make, clock = setup
+
+    class LoseFirstPost:
+        def __init__(self, inner):
+            self.inner, self.lost = inner, False
+
+        def request(self, method, path, body=None, query=None, timeout=None):
+            got = self.inner.request(method, path, body, query, timeout)
+            if method == "POST" and not self.lost:
+                self.lost = True
+                raise Unavailable()  # created, but the answer never arrived
+            return got
+
+    w = make(client=LoseFirstPost(WaypointClient(server.base, tokens["agent-c"], timeout=10)))
+    w.round()
+    srv.deliver()
+    with pytest.raises(Unavailable):
+        w.round()
+    assert w.state.open_item is None
+    w.round()
+    [it] = open_items(store, who)
+    assert w.state.open_item == it["id"]
+
+
+def test_a_lost_state_file_adopts_the_open_item(setup, srv, store, who, tmp_path):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    w.round()
+    [it] = open_items(store, who)
+    (tmp_path / "state" / "imap-watch.json").unlink()
+    w2 = make()
+    w2.round()  # baseline again
+    srv.deliver()
+    w2.round()
+    assert [i["id"] for i in open_items(store, who)] == [it["id"]] and w2.state.open_item == it["id"]
+
+
+def test_only_read_only_commands_and_never_select(setup, srv, store, who):
+    make, clock = setup
+    w = make(min_gap=timedelta(0))
+    w.round()
+    for _ in range(3):
+        srv.deliver()
+        w.round()
+        for it in open_items(store, who):
+            close(store, who, it["id"])
+    assert set(srv.commands) <= ALLOWED and "EXAMINE" in srv.commands
+    assert srv.commands.count("LOGIN") == 1  # one connection, kept
+    ctx = srv.contexts[0]
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+
+def test_close_is_used_without_unselect(setup, srv):
+    make, clock = setup
+    srv.caps = ("IMAP4REV1",)
+    w = make()
+    w.round()
+    srv.deliver()
+    w.round()
+    assert "CLOSE" in srv.commands and "UNSELECT" not in srv.commands
+
+
+def test_item_text_holds_counts_and_times_only():
+    now = datetime(2026, 3, 11, 8, 0, tzinfo=timezone.utc)
+    assert imapwatch.note_text(1, datetime(2026, 3, 11, 7, 5, tzinfo=timezone.utc), now) == "1 new since 07:05 UTC"
+    assert imapwatch.note_text(4, T0, now) == "4 new since 2026-03-10 09:30 UTC"
+
+
+# ---------------------------------------------------------------------- failures
+
+
+def test_mail_server_outage_backs_off_and_never_crashes(setup, srv, store, who, caplog):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.fail_connect = 5
+    w.mailbox.drop()
+    slept = []
+    w.run(stop=lambda: len(slept) >= 7, sleep=slept.append)
+    assert slept == [60, 60, 120, 240, 480, 60, 60]  # backoff, at least the poll interval, then back to it
+    assert "mail server: connect: ConnectionRefusedError" in caplog.text
+
+
+def test_backoff_is_capped(setup, srv):
+    make, clock = setup
+    w = make()
+    srv.fail_connect = 100
+    slept = []
+    w.run(stop=lambda: len(slept) >= 8, sleep=slept.append)
+    assert max(slept) == imapwatch.BACKOFF_MAX and slept[-1] == imapwatch.BACKOFF_MAX
+
+
+def test_a_dropped_connection_is_replaced_at_once(setup, srv, store, who):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.fail_status = 1
+    srv.deliver()
+    w.round()  # no exception: reconnected within the round
+    assert srv.connects == 2 and len(open_items(store, who)) == 1
+
+
+def test_waypoint_down_keeps_the_state_and_carries_on(setup, srv, store, who, tmp_path, caplog):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    good = w.client
+    w.client = WaypointClient("http://127.0.0.1:9", "t0ken", timeout=2)  # nothing listens there
+    before = (tmp_path / "state" / "imap-watch.json").read_text()
+    with pytest.raises(Unavailable):
+        w.round()
+    assert (tmp_path / "state" / "imap-watch.json").read_text() == before
+    slept = []
+    w.run(stop=lambda: len(slept) >= 1, sleep=slept.append)
+    assert slept == [60] and "Waypoint unavailable" in caplog.text
+    w.client = good
+    w.round()
+    assert len(open_items(store, who)) == 1
+
+
+def test_waypoint_refusing_is_logged_with_the_field(setup, srv, caplog):
+    make, clock = setup
+    w = make(owner="nobody")  # not a client
+    w.round()
+    srv.deliver()
+    slept = []
+    w.run(stop=lambda: len(slept) >= 1, sleep=slept.append)
+    assert slept == [300] and "Waypoint refused: invalid (field owner)" in caplog.text
+
+
+def test_the_password_never_shows(setup, srv, caplog, tmp_path, capsys):
+    caplog.set_level(logging.DEBUG)
+    make, clock = setup
+    srv.login_ok = False
+    w = make()
+    with pytest.raises(MailUnavailable) as e:
+        w.round()
+    assert str(e.value) == "login: error"
+    slept = []
+    w.run(stop=lambda: len(slept) >= 2, sleep=slept.append)
+    assert PASSWORD not in caplog.text and PASSWORD not in repr(w.mailbox) and PASSWORD not in repr(w)
+    assert "AUTHENTICATIONFAILED" not in caplog.text  # the server's own words are not passed on
+
+
+# ---------------------------------------------------------------------- the state file
+
+
+def test_state_is_written_atomically_and_privately(tmp_path):
+    path = tmp_path / "deep" / "er" / "s.json"
+    imapwatch.save_state(str(path), State(mailbox="k", uidvalidity=1, uidnext=2, since=fmt(T0)))
+    assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in path.parent.iterdir()] == ["s.json"]  # no temporary file left
+    assert imapwatch.load_state(str(path)).uidnext == 2
+
+
+def test_a_failed_write_leaves_the_old_state(tmp_path, monkeypatch):
+    path = tmp_path / "s.json"
+    imapwatch.save_state(str(path), State(mailbox="k", uidvalidity=1, uidnext=2, since=fmt(T0)))
+
+    def boom(*a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(imapwatch.os, "replace", boom)
+    with pytest.raises(OSError):
+        imapwatch.save_state(str(path), State(mailbox="k", uidvalidity=1, uidnext=9, since=fmt(T0)))
+    assert imapwatch.load_state(str(path)).uidnext == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["s.json"]
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"version": 1}', '{"version": 2}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":"x","uidnext":1,"since":null,'
+                                  '"open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":1,"uidnext":1,"since":null,'
+                                  '"open_item":"rm -rf","last_item_at":null}'])
+def test_a_bad_state_file_means_a_new_baseline(tmp_path, text, caplog):
+    path = tmp_path / "s.json"
+    path.write_text(text)
+    assert imapwatch.load_state(str(path)) == State()
+    assert "new baseline" in caplog.text
+
+
+def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp_path):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    w2 = make(mailbox="Archive")
+    w2.round()  # same file, another mailbox: baseline, no item
+    assert open_items(store, who) == []
+
+
+# ---------------------------------------------------------------------- configuration and files
+
+
+def example_text(tmp_path) -> str:
+    text = (ROOT / "imap-watch.example.toml").read_text(encoding="utf-8")
+    for old, new in (('"~/.config/waypoint/tokens/mail-watch.token"', "w.token"),
+                     ('"~/.config/waypoint/imap-password"', "imap.pass"),
+                     ('"~/.local/state/waypoint/imap-watch.json"', "state.json")):
+        assert old in text, old
+        text = text.replace(old, f'"{tmp_path / new}"')
+    return text
+
+
+def test_example_config_loads(tmp_path):
+    cfg_path = tmp_path / "w.toml"
+    cfg_path.write_text(example_text(tmp_path))
+    cfg = imapwatch.load(str(cfg_path))
+    assert (cfg.host, cfg.port, cfg.mailbox, cfg.owner, cfg.track) == ("imap.example.org", 993, "INBOX", "agent-a",
+                                                                        "mail")
+    assert cfg.poll == timedelta(minutes=2) and cfg.min_gap == timedelta(minutes=15)
+    assert cfg.wake == timedelta(0) and cfg.title == "New mail to read"
+
+
+GOOD = ('[waypoint]\ntoken_file = "t"\n[imap]\nhost = "imap.example.org"\nuser = "alice"\npassword_file = "p"\n'
+        '[item]\nowner = "agent-a"\ntrack = "mail"\n')
+
+
+def test_defaults(tmp_path):
+    p = tmp_path / "w.toml"
+    p.write_text(GOOD)
+    cfg = imapwatch.load(str(p))
+    assert (cfg.url, cfg.port, cfg.mailbox, cfg.poll, cfg.wake, cfg.min_gap, cfg.ca_file) == (
+        "http://127.0.0.1:7130", 993, "INBOX", timedelta(minutes=1), timedelta(0), timedelta(minutes=10), None)
+    assert cfg.state_file == "~/.local/state/waypoint/imap-watch.json"
+
+
+@pytest.mark.parametrize("change,err", [
+    (("", "[extra]\n"), "unknown section: extra"),
+    (('track = "mail"\n', 'track = "mail"\ncolour = "red"\n'), "unknown key: item.colour"),
+    (('host = "imap.example.org"\n', ""), "imap.host is required"),
+    (('password_file = "p"\n', ""), "imap.password_file is required"),
+    (('owner = "agent-a"\n', ""), "item.owner is required"),
+    (('token_file = "t"\n', ""), "waypoint.token_file is required"),
+    (('host = "imap.example.org"\n', 'host = "imap.example.org"\nport = true\n'), "imap.port"),
+    (('host = "imap.example.org"\n', 'host = "imap.example.org"\nport = 0\n'), "imap.port"),
+    (('host = "imap.example.org"\n', 'host = "imap.example.org"\npoll = "10s"\n'), "imap.poll: a duration"),
+    (('host = "imap.example.org"\n', 'host = "imap.example.org"\npoll = "0m"\n'), "imap.poll: from 1m to 1h"),
+    (('host = "imap.example.org"\n', 'host = "imap.example.org"\nmailbox = "Entwürfe"\n'), "imap.mailbox"),
+    (('track = "mail"\n', 'track = "mail"\ntitle = "' + "x" * 81 + '"\n'), "item.title: 81 characters"),
+    (('track = "mail"\n', 'track = "mail"\ntitle = "Mail for bob@example.org"\n'), "item.title: looks like"),
+    (('track = "mail"\n', 'track = "mail"\ntitle = "two\\nlines"\n'), "item.title: text in quotes"),
+    (('track = "mail"\n', 'track = "Mail Box"\n'), "item.track: lower case"),
+    (('track = "mail"\n', 'track = "mail"\nmin_gap = "8d"\n'), "item.min_gap: from 0m to 7d"),
+    (('token_file = "t"\n', 'token_file = "t"\nurl = "ftp://x"\n'), "waypoint.url"),
+    (('', "state = 3\n"), "state: a [state] table"),
+])
+def test_bad_configs(tmp_path, change, err):
+    old, new = change
+    text = GOOD.replace(old, new, 1) if old else new + GOOD if new.startswith("state") else GOOD + new
+    p = tmp_path / "w.toml"
+    p.write_text(text)
+    with pytest.raises(imapwatch.ConfigError, match=re.escape(err)):
+        imapwatch.load(str(p))
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o620])
+def test_secret_files_others_may_read_are_refused(tmp_path, mode):
+    p = tmp_path / "pass"
+    p.write_text("pw\n")
+    p.chmod(mode)
+    with pytest.raises(imapwatch.ConfigError, match="can be read by other users") as e:
+        imapwatch.read_secret(str(p), "password")
+    assert "pw" not in str(e.value).replace(str(p), "")
+
+
+def test_secret_files(tmp_path):
+    assert imapwatch.read_secret(str(private(tmp_path / "a", " pass word \n")), "password") == " pass word "
+    for bad in ("", "\n", "one\ntwo\n"):
+        with pytest.raises(imapwatch.ConfigError, match="one line"):
+            imapwatch.read_secret(str(private(tmp_path / "b", bad)), "password")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "a")
+    with pytest.raises(OSError):
+        imapwatch.read_secret(str(link), "password")  # a symlink is not followed
+
+
+def files(tmp_path, token_mode=0o600, pass_mode=0o600):
+    private(tmp_path / "w.token", "t0ken\n").chmod(token_mode)
+    private(tmp_path / "imap.pass", PASSWORD + "\n").chmod(pass_mode)
+
+
+def test_main_refuses_readable_files(tmp_path, capsys):
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path))
+    files(tmp_path, token_mode=0o644)
+    assert imapwatch.main(["--config", str(p), "--check"]) == 2
+    assert "token file" in capsys.readouterr().err
+    files(tmp_path, pass_mode=0o640)
+    assert imapwatch.main(["--config", str(p), "--check"]) == 2
+    err = capsys.readouterr().err
+    assert "password file" in err and PASSWORD not in err
+
+
+def test_check_ok(tmp_path, server, tokens, store, who, srv, capsys):
+    store.put_track(who("agent-a"), "mail", {"title": "Mail"})
+    files(tmp_path)
+    (tmp_path / "w.token").write_text(tokens["agent-c"] + "\n")
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+    assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 0
+    out = capsys.readouterr()
+    assert "configuration OK" in out.out and PASSWORD not in out.out + out.err
+    assert srv.commands == ["LOGIN", "STATUS", "LOGOUT"]
+    assert not (tmp_path / "state.json").exists()  # --check changes nothing
+    assert store.list_items(owner="agent-a")[0] == []
+
+
+def test_check_reports_each_problem(tmp_path, server, tokens, srv, capsys):
+    files(tmp_path)
+    (tmp_path / "w.token").write_text(tokens["agent-c"] + "\n")
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+    srv.login_ok = False
+    assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 1
+    err = capsys.readouterr().err
+    assert "no track mail" in err and "imap: login: error" in err and PASSWORD not in err
+
+
+def test_check_with_a_wrong_token(tmp_path, server, srv, store, who, capsys):
+    store.put_track(who("agent-a"), "mail", {"title": "Mail"})
+    files(tmp_path)
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+    assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 1
+    assert "waypoint: refused (unauthorized)" in capsys.readouterr().err
+
+
+def test_main_reports_config_errors(tmp_path, capsys):
+    p = tmp_path / "w.toml"
+    p.write_text("[waypoint]\n")
+    assert imapwatch.main(["--config", str(p)]) == 2
+    assert "waypoint.token_file is required" in capsys.readouterr().err
+
+
+def test_console_script_is_declared():
+    assert 'waypoint-imap-watch = "waypoint.imapwatch:main"' in (ROOT / "pyproject.toml").read_text()
+
+
+# ---------------------------------------------------------------------- TLS, for real
+
+
+class TinyImapServer:
+    """Just enough IMAP4rev1 over TLS on 127.0.0.1 for imaplib: records every command it gets."""
+
+    def __init__(self, cert: Path, key: Path):
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ctx.load_cert_chain(cert, key)
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.commands: list[str] = []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        self.sock.settimeout(10)
+        while True:
+            try:
+                raw, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                with self.ctx.wrap_socket(raw, server_side=True) as conn:
+                    conn.settimeout(10)
+                    self._session(conn.makefile("rwb", buffering=0))
+            except (OSError, ssl.SSLError):
+                continue
+
+    def _session(self, f):
+        f.write(b"* OK [CAPABILITY IMAP4rev1 UNSELECT] ready\r\n")
+        while line := f.readline():
+            tag, _, rest = line.decode().rstrip("\r\n").partition(" ")
+            word = rest.split(" ", 2)
+            cmd = word[0].upper() if word[0].upper() != "UID" else "UID " + word[1].upper()
+            self.commands.append(cmd)
+            if cmd == "CAPABILITY":
+                f.write(b"* CAPABILITY IMAP4rev1 UNSELECT\r\n")
+            elif cmd == "STATUS":
+                f.write(b'* STATUS "INBOX" (UIDNEXT 12 UIDVALIDITY 99)\r\n')
+            elif cmd == "EXAMINE":
+                f.write(b"* 2 EXISTS\r\n* OK [UIDVALIDITY 99] ok\r\n")
+                f.write(f"{tag} OK [READ-ONLY] done\r\n".encode())
+                continue
+            elif cmd == "UID SEARCH":
+                f.write(b"* SEARCH 10 11\r\n")
+            elif cmd == "LOGOUT":
+                f.write(b"* BYE\r\n")
+                f.write(f"{tag} OK done\r\n".encode())
+                return
+            elif cmd not in ("LOGIN", "UNSELECT"):
+                f.write(f"{tag} BAD not here\r\n".encode())
+                continue
+            f.write(f"{tag} OK done\r\n".encode())
+
+    def stop(self):
+        self.sock.close()
+        self.thread.join(timeout=10)
+
+
+@pytest.fixture
+def tls_server(tmp_path):
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not installed")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=waypoint test server",
+                    "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
+                   check=True, capture_output=True, timeout=60)
+    srv = TinyImapServer(cert, key)
+    yield srv, cert
+    srv.stop()
+
+
+def test_tls_certificate_is_verified(tls_server, tmp_path):
+    srv, cert = tls_server
+    cfg = make_cfg(tmp_path, host="127.0.0.1", port=srv.port)
+    with pytest.raises(MailUnavailable, match="connect: SSLCertVerificationError"):
+        Mailbox(cfg, PASSWORD).status()  # a certificate no system CA signed
+    assert "LOGIN" not in srv.commands  # the password was never sent
+
+
+def test_tls_with_its_ca_file_works_read_only(tls_server, tmp_path):
+    srv, cert = tls_server
+    cfg = make_cfg(tmp_path, host="127.0.0.1", port=srv.port, ca_file=str(cert))
+    mb = Mailbox(cfg, PASSWORD)
+    assert mb.status() == (99, 12)
+    assert mb.count_from(10) == (2, 11)
+    mb.drop()
+    assert srv.commands == ["CAPABILITY", "LOGIN", "STATUS", "EXAMINE", "UID SEARCH", "UNSELECT", "LOGOUT"]
+
+
+def test_tls_host_name_must_match(tls_server, tmp_path):
+    srv, cert = tls_server
+    cfg = make_cfg(tmp_path, host="localhost", port=srv.port, ca_file=str(cert))  # the cert names 127.0.0.1 only (no DNS name, a CN that is no host)
+    with pytest.raises(MailUnavailable, match="connect: SSLCertVerificationError"):
+        Mailbox(cfg, PASSWORD).status()
+
+
+def test_a_silent_server_times_out(tmp_path, monkeypatch):
+    sock = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
+    try:
+        monkeypatch.setattr(imapwatch, "NETWORK_TIMEOUT", 0.5)
+        cfg = make_cfg(tmp_path, host="127.0.0.1", port=sock.getsockname()[1])
+        with pytest.raises(MailUnavailable, match="connect: "):
+            Mailbox(cfg, PASSWORD).status()
+    finally:
+        sock.close()
+

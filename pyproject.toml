@@ -16,6 +16,7 @@ dev = ["pytest", "pyyaml"]
 [project.scripts]
 waypointd = "waypoint.server:main"
 waypoint-deliver = "waypoint.deliver:main"
+waypoint-imap-watch = "waypoint.imapwatch:main"
 waypoint-mcp = "waypoint.mcp_server:main"
 wp = "waypoint.wp:main"
 
