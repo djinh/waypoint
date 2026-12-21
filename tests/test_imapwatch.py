@@ -718,7 +718,8 @@ def tls_server(tmp_path):
     if shutil.which("openssl") is None:
         pytest.skip("openssl not installed")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=waypoint test server",
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=waypoint test server",
                     "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
                    check=True, capture_output=True, timeout=60)
     srv = TinyImapServer(cert, key)
@@ -746,7 +747,8 @@ def test_tls_with_its_ca_file_works_read_only(tls_server, tmp_path):
 
 def test_tls_host_name_must_match(tls_server, tmp_path):
     srv, cert = tls_server
-    cfg = make_cfg(tmp_path, host="localhost", port=srv.port, ca_file=str(cert))  # the cert names 127.0.0.1 only (no DNS name, a CN that is no host)
+    # the certificate names 127.0.0.1 only: no DNS name, and a CN that is no host name
+    cfg = make_cfg(tmp_path, host="localhost", port=srv.port, ca_file=str(cert))
     with pytest.raises(MailUnavailable, match="connect: SSLCertVerificationError"):
         Mailbox(cfg, PASSWORD).status()
 
