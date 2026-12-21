@@ -9,7 +9,7 @@ Say which version you ran (`waypointd --version`), what you did, what happened, 
 could gain. Leave out tokens, addresses and other details of your own deployment unless they are
 needed to understand the problem.
 
-We aim to acknowledge a report within a week. Fixes are made in the development repository and
+We aim to acknowledge a report within a week. Fixes are prepared privately and
 published here with the next release; the report is credited in the release notes if you wish.
 
 ## Supported versions
