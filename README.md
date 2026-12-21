@@ -15,6 +15,9 @@ questions only they can answer.
   `every 2h`), and check-ins for jobs that stay on a timer, so a missed run is noticed.
 - **Delivery** into an agent's terminal (tmux, only into an empty input box and never over a
   person's typing), as a push notification, or as a webhook.
+- **Mail watcher** (optional, a separate process): one item on an agent's list when new mail
+  arrives in an IMAP mailbox, read-only and with counts and times only, so the agent is woken
+  instead of polling mail.
 - **Interfaces**: an HTTP API, nine MCP tools for agent sessions, and the `wp` command line.
 - **Safe defaults**: listens on localhost, a token on every request, the daemon never runs a
   command (the deliverer only calls `tmux` to type a line), refuses text that looks like secrets or

@@ -46,6 +46,8 @@ waiting for them.
 - **`wp`** offers the same on the command line.
 - **Deliverers**, one per machine and user where recipients live, fetch the messages meant for them
   and hand each on: typed into a terminal, pushed to a phone, or posted to a URL.
+- **The mail watcher** (optional), a separate process that looks at one mailbox and puts one item on
+  an agent's list when new mail arrives, so the agent is woken instead of checking mail itself.
 
 Waypoint itself never logs in anywhere and never types into anything. Deliverers run as the user
 whose sessions they reach, with their own configuration; the daemon holds no keys to other machines

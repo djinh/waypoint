@@ -16,7 +16,8 @@ You need Python 3.11 or later, and `tmux` on hosts whose sessions are woken by t
 4. the unit, started (section 2), then every other client over the API (section 2);
 5. a deliverer user unit for each Unix user whose recipients get messages (section 3);
 6. the MCP server, configured once per Unix user that runs agent sessions (section 4);
-7. then start the sessions, each with its client name in its environment.
+7. then start the sessions, each with its client name in its environment;
+8. optionally, a mail watcher for an agent that should be woken by new mail (section 7).
 
 ## 0. Prerequisites and the code
 
@@ -260,6 +261,49 @@ sudo systemctl start waypoint
 Waypoint also tells the coordinator itself about silent deliverers, undeliverable messages,
 escalations and outages.
 
+## 7. A mail watcher (optional)
+
+`waypoint-imap-watch` puts one item on an owner's list when new mail arrives in an IMAP mailbox, with
+a wake-up, so an agent that handles mail is woken by its deliverer instead of polling the mailbox.
+While that item is open, more mail adds nothing; when the owner closes it, mail that came meanwhile
+gives a new one (at most one per `min_gap`). It only looks: it opens the mailbox read-only, reads
+no message (no sender, subject or text) and changes no flag. Reading and answering the mail is the
+agent's job, with its own tools.
+
+It is a separate process, one per watched mailbox, run as the user who may hold that mailbox's
+password; Waypoint itself still never connects to anything. Register it as an agent client and
+create its track (as a human or the coordinator):
+
+```sh
+wp client add mail-watch --role agent --token-file mail-watch.token
+wp track put mail --title "Mail"
+```
+
+Then, as the user it runs as:
+
+```sh
+pip install --user /path/to/waypoint        # or a virtual environment of their own
+mkdir -p ~/.config/waypoint/tokens ~/.config/systemd/user && chmod 700 ~/.config/waypoint/tokens
+install -m 0600 mail-watch.token ~/.config/waypoint/tokens/mail-watch.token
+( umask 077 && cat > ~/.config/waypoint/imap-password )    # type the password, Enter, Ctrl-D
+cp imap-watch.example.toml ~/.config/waypoint/imap-watch.toml   # then edit it
+waypoint-imap-watch --config ~/.config/waypoint/imap-watch.toml --check
+cp systemd/waypoint-imap-watch.service ~/.config/systemd/user/
+systemctl --user enable --now waypoint-imap-watch
+sudo loginctl enable-linger $USER           # keep it running without a login
+```
+
+The token and password files must be readable by this user only: the watcher refuses to start
+otherwise. Use an app password or a read-only account where the mail provider offers one; the
+watcher needs nothing more than to log in and look. The server must offer IMAP over TLS (port 993)
+with a certificate the system trusts, or one signed by the CA named in `ca_file`.
+
+At the first start the watcher takes the mailbox as it is (no item for mail already there); its log
+(`journalctl --user -u waypoint-imap-watch`) says when it took its baseline and when it created an
+item. A mail server that is down or refuses the login is retried with growing pauses (up to 15
+minutes), never a crash. For a second mailbox, copy the unit under another name with its own config,
+and give that config its own `[state] file`.
+
 ## Upgrading and rolling back
 
 Each version brings its schema changes as numbered migrations. `waypointd serve` applies the ones
@@ -277,6 +321,7 @@ database read-only and never migrates it; run each deliverer's check as that del
 python3 -m venv /tmp/waypoint-new && /tmp/waypoint-new/bin/pip install /path/to/new/waypoint
 sudo -u waypoint /tmp/waypoint-new/bin/waypointd --config /etc/waypoint/waypoint.toml check
 /tmp/waypoint-new/bin/waypoint-deliver --config ~/.config/waypoint/deliver.toml --check
+/tmp/waypoint-new/bin/waypoint-imap-watch --config ~/.config/waypoint/imap-watch.toml --check   # if you run one
 ```
 
 To upgrade (pip installs only a version it doesn't have yet: every release that changes the code
@@ -301,6 +346,11 @@ sudo install -o waypoint -g waypoint -m 0600 /var/lib/waypoint/backup/waypoint-Y
 sudo rm -f /var/lib/waypoint/waypoint.db-wal /var/lib/waypoint/waypoint.db-shm
 sudo systemctl start waypoint
 ```
+
+### Upgrading to 2.1
+
+2.1 adds the optional mail watcher, `waypoint-imap-watch` (section 7). No migration, and the API is
+unchanged; nothing changes for an installation that doesn't run a watcher.
 
 ### Upgrading to 2.0
 
