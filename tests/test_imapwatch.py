@@ -544,12 +544,39 @@ def test_a_failed_write_leaves_the_old_state(tmp_path, monkeypatch):
                                   '{"version":1,"mailbox":"k","uidvalidity":"x","uidnext":1,"since":null,'
                                   '"open_item":null,"last_item_at":null}',
                                   '{"version":1,"mailbox":"k","uidvalidity":1,"uidnext":1,"since":null,'
-                                  '"open_item":"rm -rf","last_item_at":null}'])
+                                  '"open_item":"rm -rf","last_item_at":null}',
+                                  # each field fine alone, but not together (review finding 3):
+                                  '{"version":1,"mailbox":"k","uidvalidity":7,"uidnext":5,"since":null,'
+                                  '"open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":7,"uidnext":0,'
+                                  '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":null,"uidvalidity":7,"uidnext":5,'
+                                  '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":4294967296,"uidnext":5,'
+                                  '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":null,"uidnext":5,'
+                                  '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}'])
 def test_a_bad_state_file_means_a_new_baseline(tmp_path, text, caplog):
     path = tmp_path / "s.json"
     path.write_text(text)
     assert imapwatch.load_state(str(path)) == State()
     assert "new baseline" in caplog.text
+
+
+def test_a_state_file_without_since_is_a_new_baseline_not_a_crash(setup, srv, store, who, tmp_path):
+    make, clock = setup
+    w = make()
+    w.round()
+    path = tmp_path / "state" / "imap-watch.json"
+    st = json.loads(path.read_text())
+    st["since"] = None
+    path.write_text(json.dumps(st))
+    w2 = make()
+    srv.deliver()
+    w2.round()  # a new baseline, then the next mail gives an item
+    srv.deliver()
+    w2.round()
+    assert len(open_items(store, who)) == 1
 
 
 def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp_path):

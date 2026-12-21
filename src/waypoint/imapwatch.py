@@ -371,6 +371,13 @@ def load_state(path: str) -> State:
             raise ValueError
         if s.mailbox is not None and not isinstance(s.mailbox, str):
             raise ValueError
+        # the fields together: a baseline is mailbox, UIDVALIDITY, UIDNEXT and its time, or nothing
+        if s.uidnext is None:
+            if s.uidvalidity is not None or s.since is not None:
+                raise ValueError
+        elif (s.mailbox is None or s.uidvalidity is None or s.since is None
+              or not 1 <= s.uidvalidity <= MAX_UID or not 1 <= s.uidnext <= MAX_UID + 1):
+            raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         log.warning("state file not in the expected form; starting from a new baseline")
         return State()
