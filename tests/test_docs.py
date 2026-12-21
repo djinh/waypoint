@@ -35,6 +35,14 @@ def test_deliverer_keys_documented():
             assert f"`{key}`" in DOC, key
 
 
+def test_imap_watch_keys_documented():
+    data = tomllib.loads((ROOT / "imap-watch.example.toml").read_text(encoding="utf-8"))
+    for section, table in data.items():
+        for key in table:
+            assert f"`{key}`" in DOC, f"{section}.{key}"
+    assert "`ca_file`" in DOC and "`password_file`" in DOC  # commented out in the example
+
+
 def test_environment_documented():
     names = set()
     for path in (ROOT / "src" / "waypoint").glob("*.py"):

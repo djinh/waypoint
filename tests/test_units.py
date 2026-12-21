@@ -27,10 +27,18 @@ def test_daemon_unit_is_hardened():
 
 
 @pytest.mark.parametrize("name", ["waypoint.service", "waypoint-backup.service", "waypoint-deliver.service",
-                                  "waypoint-backup.timer"])
+                                  "waypoint-backup.timer", "waypoint-imap-watch.service"])
 def test_no_secrets_or_wide_binds(name):
     text = (UNITS / name).read_text()
     assert "0.0.0.0" not in text and "Environment" not in text and "token" not in text.lower()
+    assert "password" not in text.lower()
+
+
+def test_imap_watch_unit():
+    svc = unit("waypoint-imap-watch.service")["Service"]
+    assert "waypoint-imap-watch --config" in svc["ExecStart"] and "--check" not in svc["ExecStart"]
+    assert svc["UMask"] == "0077" and svc["NoNewPrivileges"] == "yes" and svc["Restart"] == "always"
+    assert svc["RestartPreventExitStatus"] == "2"  # a configuration error is not retried
 
 
 def test_backup_unit_has_no_network():

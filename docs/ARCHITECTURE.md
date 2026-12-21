@@ -19,6 +19,7 @@ in [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml).
 | `deliveries.py` | Handing messages to deliverers: the queue per deliverer, leases, the long-poll and its thread-safe signal, acknowledgements, withdrawal of stale messages, silent deliverers. |
 | `client.py` | A small client for the API (standard library only), shared by the deliverer, the MCP server and `wp`. The token comes from a file and goes only into the Authorization header. |
 | `deliver.py` | `waypoint-deliver`, the deliverer: long-polls its queue, hands each message to its recipient's adapter, retries, gives up after 30 minutes, confirms. |
+| `imapwatch.py` | `waypoint-imap-watch`, the mail watcher: looks at one IMAP mailbox read-only and puts one item on an owner's list when new mail arrives; a client of the API with role `agent`. |
 | `mcp_server.py` | `waypoint-mcp`, the MCP server for one agent session: nine tools over the API (official MCP Python SDK, stdio). |
 | `wp.py` | `wp`, the command line: the same operations for scripts and humans, plus tracks and clients. |
 | `present.py` | Shared by the MCP server and `wp`: reading times, conditions and ids people type; one-line items. |
@@ -210,6 +211,59 @@ anything else a socket name (`-L`). Every tmux call has a timeout; a missing
 tmux binary or pane means "try again later". If the recipient's tmux server or session is not running
 (checked with `has-session` when `#{pane_in_mode}` fails or gives unexpected output), the adapter reports it undeliverable
 after 2 minutes (`TmuxAdapter.GONE`); a tmux timeout never counts as missing. Failure reasons never quote the pane.
+
+## The mail watcher
+
+`waypoint-imap-watch --config imap-watch.toml` (see `imap-watch.example.toml`) watches one IMAP
+mailbox for one owner. It is a separate process and an ordinary client of the API (role `agent`,
+its own token), like the deliverer; `waypointd` never opens a connection to a mail server.
+
+**The mailbox, read-only.** It keeps one TLS connection (`imaplib.IMAP4_SSL`, the default SSL
+context: certificate and host name verified, TLS 1.2 or later; `ca_file` replaces the system's CAs,
+it never turns verification off). After `LOGIN` it asks `CAPABILITY` once (imaplib keeps only the
+greeting's list, and many servers name `UNSELECT` only to a logged-in client). Each round, every
+`poll`, it asks `STATUS (UIDNEXT UIDVALIDITY)`, which needs no selected mailbox. Only when it is
+about to create an item does it count the new messages: `EXAMINE` (read-only), `UID SEARCH UID n:*`
+(UIDs only), then `UNSELECT` if the server names it, otherwise `CLOSE`, which removes nothing after
+`EXAMINE` (RFC 3501, 6.4.2). It never sends `SELECT`, `FETCH`, `STORE`, `COPY` or `EXPUNGE`: no
+header or body is read, no flag changes, so mail content, which is untrusted, never reaches Waypoint.
+Every call has a 30-second timeout. A failure drops the connection; a kept connection that fails is
+replaced once at once (the server closed it meanwhile), otherwise the watcher waits 30 seconds,
+doubling to 15 minutes, and never less than `poll`. Error messages name the step and the kind of
+failure (`login: error`, `connect: SSLCertVerificationError`), never the server's words, and the
+password is never logged. The password comes once at start from `password_command` (an argv list
+from the config, run without a shell, stdin closed, error output discarded, 30-second timeout, first
+line of its output; a failure is exit status 1, so systemd tries again) or from `password_file`. An answer out of bounds (a UID that is not a number from 1 to 2^32-1, of
+at most 10 digits) counts as such a failure; nothing from it is kept. No exception leaves the loop:
+a state file that can't be written is logged ("state file: cannot write (PermissionError)"), kept
+in memory, written again at the start of every round and retried with the same pauses; anything
+unexpected is logged by its type only, the connection dropped, and the round retried the same way.
+
+**Items.** The state is the mailbox's `UIDVALIDITY`, a baseline `UIDNEXT` (mail below it is accounted
+for) and when it was taken, the open item's id, and when the last item was created:
+
+1. No state, a state for another mailbox, a new `UIDVALIDITY` (or `UIDNEXT` going down): take the
+   current `UIDNEXT` as the baseline; no item.
+2. An open item: read it (`GET /v1/items/{id}`). Still `next`, `running` or `waiting`: nothing more
+   this round, however much mail comes. Done, dropped or gone: forget it.
+3. `UIDNEXT` above the baseline and the last item at least `min_gap` ago: count. None left (moved or
+   deleted meanwhile): move the baseline, no item. Otherwise look for an open item of the owner on
+   the track with the same title and adopt it; only if there is none, create one (`kind` task, the
+   configured title, the note "3 new since 11:40 UTC", `wake_at` now plus `wake`). The baseline moves
+   to the new `UIDNEXT`.
+
+Mail that comes while an item is open stays above the baseline, so when the item is closed, a new one
+follows (after `min_gap`). The adoption in step 3 makes creation safe to repeat: an item created
+whose answer was lost, or one left from before a lost state file, is found instead of doubled. The
+watcher created the item for another owner, so the API would let it change it while open; it never
+does.
+
+The state file is JSON, written to a 0600 temporary file in the same folder, flushed and renamed, so
+it is either the old state or the new one. It names the mailbox only by a hash of server, port, user
+and mailbox name, and by default its path holds that hash too (`imap-watch-<hash>.json`), so two
+watchers never share a file unless configured to. A file that can't be read as state, whose fields
+don't fit together, or that belongs to another mailbox is replaced by a new baseline, with a warning
+(the open item of another mailbox's state is not followed).
 
 ## The MCP server
 

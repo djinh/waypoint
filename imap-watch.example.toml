@@ -1,0 +1,35 @@
+# waypoint-imap-watch configuration: one file per watched mailbox.
+# Keep your real file outside the repository; it names your mail server and account.
+# Unknown sections and keys are refused. Durations are like 0m, 10m, 2h or 1d.
+
+[waypoint]
+url = "http://127.0.0.1:7130"
+# This watcher's own token: an agent client (`wp client add mail-watch --role agent --token-file ...`).
+# Readable by this user only (chmod 600), or the watcher refuses to start.
+token_file = "~/.config/waypoint/tokens/mail-watch.token"
+
+[imap]
+host = "imap.example.org"
+port = 993                      # implicit TLS only; the certificate and host name are verified
+user = "alice"
+# The password (or app password). Recommended: from a password manager, by a command run without a
+# shell; the first line it prints is the password, never logged. Here pass (passwordstore.org):
+password_command = ["pass", "show", "mail/imap"]
+# Or from a file holding it on one line, readable by this user only (chmod 600); give one of the two:
+# password_file = "~/.config/waypoint/imap-password"
+mailbox = "INBOX"
+poll = "2m"                     # how often to look (1m to 1h)
+# ca_file = "~/.config/waypoint/mail-ca.pem"   # only for a server whose certificate a private CA signed
+
+[item]
+owner = "agent-a"               # whose list the item goes on (an agent or a human)
+track = "mail"                  # an existing track
+title = "New mail to read"
+wake = "0m"                     # wake the owner this long after the item is created
+min_gap = "15m"                 # at least this long between two items
+
+[state]
+# Where the watcher keeps its place (UIDVALIDITY, UIDNEXT, the open item). Leave it out: the default
+# is a file per mailbox, ~/.local/state/waypoint/imap-watch-<hash of server, port, user, mailbox>.json,
+# so a copy of this file for a second mailbox gets its own. If you set it, give each watcher its own.
+# file = "~/.local/state/waypoint/imap-watch-work.json"

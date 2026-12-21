@@ -9,6 +9,7 @@ your configuration files, never in this repository.
 | --- | --- | --- |
 | `waypoint.toml` (`--config`) | the daemon: listening, database, time zone, timings | `waypointd` |
 | `deliver.toml` (`--config`) | one deliverer: its token and how each recipient is reached | `waypoint-deliver` |
+| `imap-watch.toml` (`--config`) | the optional mail watcher: its token, the mailbox, the item it creates (section 9) | `waypoint-imap-watch` |
 | environment `WAYPOINT_*` | a client's name, token file and the daemon's address | `waypoint-mcp`, `wp` |
 | token files | each client's token | every client |
 | systemd units | users, paths, start, hardening, backup schedule | systemd |
@@ -145,6 +146,7 @@ Examples in [`systemd/`](../systemd/); adjust them to your installation.
 | --- | --- |
 | `waypoint.service` (system) | `User=`/`Group=` (default `waypoint`), `ExecStart=` (path to `waypointd`, `--config` path), `StateDirectory=waypoint` (the database folder, `/var/lib/waypoint`), `ConfigurationDirectory=waypoint` (`/etc/waypoint`). Hardening options are meant to stay as they are. |
 | `waypoint-deliver.service` (user) | `ExecStart=` (path to `waypoint-deliver`, `--config` path, default `~/.config/waypoint/deliver.toml`). Run `loginctl enable-linger USER` so it runs without a login. |
+| `waypoint-imap-watch.service` (user) | `ExecStart=` (path to `waypoint-imap-watch`, `--config` path, default `~/.config/waypoint/imap-watch.toml`); one copy per watched mailbox. Exit status 2 (a configuration error) is not restarted. |
 | `waypoint-backup.service` + `.timer` (system) | `ExecStart=` (the backup folder, default `/var/lib/waypoint/backup`; `--keep-days N` there, or `backup.keep_days` in `waypoint.toml`); `OnCalendar=` in the timer (default 03:30 daily). |
 
 ## 7. Backups
@@ -209,3 +211,67 @@ Clients: `alice` (human), `coordinator`, `host-1` (deliverer), `builder` and `re
 routed to `host-1`), and `alice` routed to `host-1` as well. Each agent session is started with
 `WAYPOINT_NAME=builder` or `WAYPOINT_NAME=reviewer`, its token in
 `~agents/.config/waypoint/tokens/`.
+
+## 9. The mail watcher: `imap-watch.toml`
+
+Passed as `waypoint-imap-watch --config FILE`. Optional: run one only where an agent should be woken
+when mail arrives in a mailbox, instead of polling the mail itself. One file per watched mailbox,
+kept by the Unix user it runs as. The commented example is
+[`imap-watch.example.toml`](../imap-watch.example.toml). Unknown sections and keys are refused.
+`waypoint-imap-watch --config FILE --check` checks the file and the permissions of the token file
+(and of the password file, if one is used), gets the password, checks that the state file is this
+mailbox's, reaches Waypoint (the token works, the track exists), logs in to the mail server once and
+asks for the mailbox's status, then exits: 0 when all is well, 1 with one line per problem (or when
+`password_command` failed), 2 for a configuration error. It changes nothing, in
+Waypoint or in the mailbox. It can't check `item.owner`: an agent client may not list clients, so
+a misspelt owner shows only when the first item is created (the log says `Waypoint refused: invalid
+(field owner)`, every 5 minutes). Its OK line says so; check the name with `wp client ls` (as a human or the coordinator).
+
+The watcher is a client with role `agent` (`wp client add mail-watch --role agent --token-file
+...`); the items it creates are its own, handed to `item.owner`. Durations are written like the
+daemon's (`0m`, `10m`, `2h`, `1d`).
+
+### `[waypoint]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `url` | `http://127.0.0.1:7130` | The daemon's address. |
+| `token_file` | required | The watcher's token file. Refused if its group or others may read it (`chmod 600`). |
+
+### `[imap]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `host` | required | The mail server. Implicit TLS only (no plain IMAP, no STARTTLS); its certificate and host name are verified. |
+| `port` | `993` | The IMAPS port. |
+| `user` | required | The account's login name. |
+| `password_command` | one of the two | **Recommended.** A command that prints the password on its first line, as a list of words, e.g. `["pass", "show", "mail/imap"]` for [pass](https://www.passwordstore.org/). It is run once at start, without a shell, with stdin closed and its error output discarded; it must answer within 30 seconds. Only the first line of its output is used, ASCII only. The output is never logged or printed. If the command is not found, times out, exits non-zero or prints no usable first line, the watcher says which (never what it printed) and exits with status 1, so systemd tries again: a password manager whose agent isn't ready yet is not a configuration error. It runs with the watcher's environment, so under systemd the password manager must work without a prompt. |
+| `password_file` | one of the two | A file holding the password (or an app password) on one line, ASCII only (IMAP `LOGIN` sends it as ASCII; anything else is a configuration error). Refused if its group or others may read it, or if it is a symlink. Never logged or printed. |
+| `mailbox` | `"INBOX"` | The mailbox to watch, in printable ASCII as the server lists it (a name with other characters is given in IMAP's modified UTF-7). |
+| `poll` | `"1m"` | How often to look, from `1m` to `1h`. |
+| `ca_file` | the system's CAs | A PEM file of the CA that signed the server's certificate, for a server with a private CA. It replaces the system's CAs for this connection; verification stays on. |
+
+### `[item]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `owner` | required | Whose list the item goes on: an agent or a human, by client name. Not checked by `--check` (see above). |
+| `track` | required | The item's track; it must exist (`wp track put mail --title "Mail"`). |
+| `title` | `"New mail to read"` | The item's title, at most 80 characters; the content check applies. |
+| `wake` | `"0m"` | The item's `wake_at`: this long after it is created (`0m`: at the scheduler's next pass). Up to `1d`. |
+| `min_gap` | `"10m"` | At least this long between two items, from one creation to the next. Up to `7d`. |
+
+The item's note says how many messages are new and since when, in UTC (`3 new since 11:40 UTC`), and
+nothing else: no sender, subject, address or text.
+
+### `[state]`
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `file` | `~/.local/state/waypoint/imap-watch-<key>.json`, `<key>` a hash of server, port, user and mailbox | Where the watcher keeps its place: the mailbox's `UIDVALIDITY` and `UIDNEXT`, the open item, the last creation time. Written atomically, mode 0600, its folder created 0700. The default is one file per mailbox, so two watchers never share one; if you set it, give each watcher its own. A file left by another mailbox is not used: the watcher logs a warning and takes a new baseline, and `--check` reports it. |
+
+**Fixed timings of the watcher**: every IMAP and Waypoint call times out after 30 s; after a failed
+round at the mail server it waits 30 s, doubling to 15 minutes, and never less than `poll`; a kept
+connection the server closed is replaced at once, once; a state file that can't be written, or any
+other unexpected failure, is retried with the same pauses as the mail server; after Waypoint refused
+a request it waits 5 minutes (Waypoint unavailable: `poll`).
