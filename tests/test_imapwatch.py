@@ -665,14 +665,17 @@ class TinyImapServer:
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
         self.commands: list[str] = []
+        self.stopping = threading.Event()
         self.thread = threading.Thread(target=self._serve, daemon=True)
         self.thread.start()
 
     def _serve(self):
-        self.sock.settimeout(10)
-        while True:
+        self.sock.settimeout(0.1)
+        while not self.stopping.is_set():
             try:
                 raw, _ = self.sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
             try:
@@ -709,8 +712,9 @@ class TinyImapServer:
             f.write(f"{tag} OK done\r\n".encode())
 
     def stop(self):
-        self.sock.close()
+        self.stopping.set()
         self.thread.join(timeout=10)
+        self.sock.close()
 
 
 @pytest.fixture
