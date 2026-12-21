@@ -182,8 +182,9 @@ def load(path: str) -> Config:
     return cfg
 
 
-def read_secret(path: str, what: str) -> str:
-    """The contents of a private file: refused if group or others may read it, never shown."""
+def read_secret(path: str, what: str, ascii_only: bool = False) -> str:
+    """The contents of a private file: refused if group or others may read it, never shown.
+    ascii_only: IMAP LOGIN sends the password as ASCII, so anything else is refused here, at once."""
     full = os.path.expanduser(path)
     fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
@@ -203,6 +204,8 @@ def read_secret(path: str, what: str) -> str:
         raise ConfigError(f"the {what} file {path} is not UTF-8 text") from None
     if not value.strip() or "\n" in value or "\r" in value:
         raise ConfigError(f"the {what} file {path} must hold one line")
+    if ascii_only and not value.isascii():
+        raise ConfigError(f"the {what} in {path} must be ASCII (IMAP LOGIN sends it as ASCII)")
     return value
 
 
@@ -574,7 +577,7 @@ class Watcher:
 def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None) -> Watcher:
     """Read the token and the password (refusing files others may read) and put the watcher together."""
     token = read_secret(cfg.token_file, "token")
-    password = read_secret(cfg.password_file, "password")
+    password = read_secret(cfg.password_file, "password", ascii_only=True)
     if cfg.ca_file and not os.path.isfile(os.path.expanduser(cfg.ca_file)):
         raise ConfigError(f"imap.ca_file: no such file {cfg.ca_file}")
     client = WaypointClient(cfg.url, token, timeout=NETWORK_TIMEOUT)
@@ -632,8 +635,9 @@ def main(argv: list[str] | None = None, connect=imaplib.IMAP4_SSL, ssl_context=N
             print(f"waypoint-imap-watch: {line}", file=sys.stderr)
         if problems:
             return 1
+        # an agent can't list clients, so the owner is checked only when the first item is created
         print(f"waypoint-imap-watch: configuration OK; Waypoint and track {cfg.track} reached; IMAP login and "
-              f"mailbox status OK; items go to {cfg.owner}")
+              f"mailbox status OK; owner {cfg.owner} not checked: it must be an existing agent or human")
         return 0
     log.info("watching for %s (track %s), every %s", cfg.owner, cfg.track, _dur(cfg.poll))
     # systemd stops it with SIGTERM: leave the sleep at once, log out, exit 0

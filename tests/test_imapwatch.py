@@ -724,6 +724,20 @@ def test_secret_files_others_may_read_are_refused(tmp_path, mode):
     assert "pw" not in str(e.value).replace(str(p), "")
 
 
+def test_a_non_ascii_password_is_a_configuration_error(tmp_path, capsys):
+    """IMAP LOGIN sends the password as ASCII: say so at the start (exit 2), not as
+    'login: UnicodeEncodeError' every round."""
+    with pytest.raises(imapwatch.ConfigError, match="must be ASCII") as e:
+        imapwatch.read_secret(str(private(tmp_path / "p", "pässword\n")), "password", ascii_only=True)
+    assert "pässword" not in str(e.value)
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path))
+    files(tmp_path)
+    (tmp_path / "imap.pass").write_text("pässword\n")
+    assert imapwatch.main(["--config", str(p), "--check"]) == 2
+    assert "must be ASCII" in capsys.readouterr().err
+
+
 def test_secret_files(tmp_path):
     assert imapwatch.read_secret(str(private(tmp_path / "a", " pass word \n")), "password") == " pass word "
     for bad in ("", "\n", "one\ntwo\n"):
@@ -761,6 +775,8 @@ def test_check_ok(tmp_path, server, tokens, store, who, srv, capsys):
     assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 0
     out = capsys.readouterr()
     assert "configuration OK" in out.out and PASSWORD not in out.out + out.err
+    # review finding 5: an agent can't look clients up, so --check must not claim the owner is fine
+    assert "owner agent-a not checked: it must be an existing agent or human" in out.out
     assert srv.commands == ["LOGIN", "STATUS", "LOGOUT"]
     assert not (tmp_path / "state.json").exists()  # --check changes nothing
     assert store.list_items(owner="agent-a")[0] == []

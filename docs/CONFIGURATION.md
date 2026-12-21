@@ -219,9 +219,12 @@ when mail arrives in a mailbox, instead of polling the mail itself. One file per
 kept by the Unix user it runs as. The commented example is
 [`imap-watch.example.toml`](../imap-watch.example.toml). Unknown sections and keys are refused.
 `waypoint-imap-watch --config FILE --check` checks the file and the permissions of the token and
-password files and that the state file is this mailbox's, reaches Waypoint (the token works, the track exists), logs in to the mail server
-once and asks for the mailbox's status, then exits: 0 when all is well, 1 with one line per problem,
-2 for a configuration error. It changes nothing, in Waypoint or in the mailbox.
+password files and that the state file is this mailbox's, reaches Waypoint (the token works, the
+track exists), logs in to the mail server once and asks for the mailbox's status, then exits: 0 when
+all is well, 1 with one line per problem, 2 for a configuration error. It changes nothing, in
+Waypoint or in the mailbox. It can't check `item.owner`: an agent client may not list clients, so
+a misspelt owner shows only when the first item is created (the log says `Waypoint refused: invalid
+(field owner)`, every 5 minutes). Its OK line says so; check the name with `wp client ls` (as a human or the coordinator).
 
 The watcher is a client with role `agent` (`wp client add mail-watch --role agent --token-file
 ...`); the items it creates are its own, handed to `item.owner`. Durations are written like the
@@ -241,7 +244,7 @@ daemon's (`0m`, `10m`, `2h`, `1d`).
 | `host` | required | The mail server. Implicit TLS only (no plain IMAP, no STARTTLS); its certificate and host name are verified. |
 | `port` | `993` | The IMAPS port. |
 | `user` | required | The account's login name. |
-| `password_file` | required | A file holding the password (or an app password) on one line. Refused if its group or others may read it, or if it is a symlink. Never logged or printed. |
+| `password_file` | required | A file holding the password (or an app password) on one line, ASCII only (IMAP `LOGIN` sends it as ASCII; anything else is a configuration error). Refused if its group or others may read it, or if it is a symlink. Never logged or printed. |
 | `mailbox` | `"INBOX"` | The mailbox to watch, in printable ASCII as the server lists it (a name with other characters is given in IMAP's modified UTF-7). |
 | `poll` | `"1m"` | How often to look, from `1m` to `1h`. |
 | `ca_file` | the system's CAs | A PEM file of the CA that signed the server's certificate, for a server with a private CA. It replaces the system's CAs for this connection; verification stays on. |
@@ -250,7 +253,7 @@ daemon's (`0m`, `10m`, `2h`, `1d`).
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `owner` | required | Whose list the item goes on: an agent or a human, by client name. |
+| `owner` | required | Whose list the item goes on: an agent or a human, by client name. Not checked by `--check` (see above). |
 | `track` | required | The item's track; it must exist (`wp track put mail --title "Mail"`). |
 | `title` | `"New mail to read"` | The item's title, at most 80 characters; the content check applies. |
 | `wake` | `"0m"` | The item's `wake_at`: this long after it is created (`0m`: at the scheduler's next pass). Up to `1d`. |
