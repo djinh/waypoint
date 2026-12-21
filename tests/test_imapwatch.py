@@ -50,6 +50,7 @@ class FakeServer:
         self.caps = ("IMAP4REV1", "UNSELECT")
         self.contexts: list[ssl.SSLContext] = []
         self.search_answer: bytes | None = None  # a raw UID SEARCH answer, to play a hostile server
+        self.on_examine = None  # called at EXAMINE: mail that arrives between STATUS and SEARCH
 
     def deliver(self, n=1):
         for _ in range(n):
@@ -100,6 +101,8 @@ class FakeIMAP:
         assert readonly is True, "only EXAMINE (read-only), never SELECT"
         self._rec("EXAMINE")
         self.selected = True
+        if self.srv.on_examine:
+            self.srv.on_examine()
         return "OK", [str(len(self.srv.uids)).encode()]
 
     def uid(self, command, *args):
@@ -197,8 +200,9 @@ def test_first_start_takes_a_baseline_and_creates_nothing(setup, srv, store, who
     assert st["since"] == fmt(T0)
     assert (tmp_path / "state" / "imap-watch.json").stat().st_mode & 0o777 == 0o600
     assert user_and_host_absent(tmp_path / "state" / "imap-watch.json")
-    w.round()  # nothing new
-    assert open_items(store, who) == []
+    srv.commands.clear()
+    w.round()  # nothing new: STATUS only, no EXAMINE or SEARCH
+    assert open_items(store, who) == [] and srv.commands == ["STATUS"]
 
 
 def user_and_host_absent(path: Path) -> bool:
@@ -301,6 +305,35 @@ def test_uidvalidity_change_takes_a_new_baseline(setup, srv, store, who):
     srv.deliver()
     w.round()
     assert len(open_items(store, who)) == 1
+
+
+def test_uidvalidity_change_with_a_higher_uidnext_takes_a_new_baseline(setup, srv, store, who):
+    """The mailbox was recreated or moved: new UIDVALIDITY, and UIDNEXT came back *above* the old
+    baseline. The old mail, renumbered, is not new."""
+    make, clock = setup
+    w = make()
+    w.round()  # baseline UIDNEXT 4
+    srv.uidvalidity = 8
+    srv.uids, srv.next_uid = list(range(1, 11)), 11
+    srv.commands.clear()
+    w.round()
+    assert open_items(store, who) == []
+    assert (w.state.uidvalidity, w.state.uidnext) == (8, 11) and "EXAMINE" not in srv.commands
+
+
+def test_mail_arriving_between_status_and_search_is_counted_once(setup, srv, store, who):
+    make, clock = setup
+    w = make(min_gap=timedelta(0))
+    w.round()
+    srv.deliver()  # UID 4; STATUS will say UIDNEXT 5
+    srv.on_examine = lambda: srv.deliver()  # UID 5 arrives before the SEARCH
+    w.round()
+    srv.on_examine = None
+    [it] = open_items(store, who)
+    assert it["note"] == "2 new since 09:30 UTC" and w.state.uidnext == 6  # highest + 1, not STATUS's 5
+    close(store, who, it["id"])
+    w.round()
+    assert open_items(store, who) == []  # UID 5 is not news a second time
 
 
 def test_mail_that_is_gone_again_gives_no_item(setup, srv, store, who):
