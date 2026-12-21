@@ -5,15 +5,15 @@ goes privately, not in an issue: see [SECURITY.md](SECURITY.md).
 
 ## How this repository works
 
-This repository receives releases only. Development happens in a private repository, and each
-release is exported here as a single commit. So a pull request here is never merged as it is:
+All development happens here, in pull requests: ours and yours alike. CI runs the tests, `ruff`
+and `bandit` on every pull request, and `main` takes changes only through reviewed pull requests
+with green CI.
 
-1. a maintainer reads it and discusses it with you on the pull request;
-2. if it goes in, the change is re-applied by hand in the development repository, with credit to
-   you in the commit message (your GitHub name and its no-reply address, unless you ask for
-   something else);
-3. it reaches this repository with the next release, and the pull request is closed with a note
-   saying which one.
+1. A maintainer reads your pull request and discusses it with you there. A new feature is the
+   owner's call; we say so in the pull request when we ask.
+2. If it goes in, it is merged here after the same review as our own changes. Small follow-ups
+   (a fix, a lint finding) may come in a pull request of ours on top, and we say which.
+3. It ships with the next release, whose notes credit you by your GitHub name.
 
 The same goes for a patch in an issue. By contributing you agree that your change is published
 under the project's [MIT licence](LICENSE).

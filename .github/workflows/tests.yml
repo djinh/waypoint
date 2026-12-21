@@ -1,0 +1,29 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      # Actions are pinned to full commit SHAs (the tag in the comment); bump them deliberately.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          fetch-depth: 0  # every branch, so tests/test_version.py can compare with origin/main
+          persist-credentials: false  # no token left in .git/config for later steps
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Pinned linters, so a new release can't turn CI red on its own.
+      - run: python -m pip install -e '.[dev]' ruff==0.17.6 bandit==1.9.4
+      - run: test -n "$(git rev-parse --verify --quiet origin/main)"  # the version test needs it
+      - run: python -m pytest -q -rs
+      - run: ruff check src tests scripts examples
+      - run: bandit -q -r src -b .github/bandit-baseline.json
