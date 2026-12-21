@@ -301,8 +301,8 @@ with a certificate the system trusts, or one signed by the CA named in `ca_file`
 At the first start the watcher takes the mailbox as it is (no item for mail already there); its log
 (`journalctl --user -u waypoint-imap-watch`) says when it took its baseline and when it created an
 item. A mail server that is down or refuses the login is retried with growing pauses (up to 15
-minutes), never a crash. For a second mailbox, copy the unit under another name with its own config,
-and give that config its own `[state] file`.
+minutes), never a crash. For a second mailbox, copy the unit under another name with its own config;
+the default state file is one per mailbox, so leave `[state] file` out (or give each config its own).
 
 ## Upgrading and rolling back
 

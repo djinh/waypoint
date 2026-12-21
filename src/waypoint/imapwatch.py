@@ -45,7 +45,7 @@ NETWORK_TIMEOUT = 30  # seconds, for every IMAP and Waypoint call
 BACKOFF_FIRST, BACKOFF_MAX = 30, 15 * 60  # after a failed mail-server round
 OPEN = ("next", "running", "waiting")
 STATE_VERSION = 1
-DEFAULT_STATE = "~/.local/state/waypoint/imap-watch.json"
+STATE_DIR = "~/.local/state/waypoint"  # the default state file is imap-watch-<mailbox key>.json in it
 MAX_SECRET = 4096  # a password or token file larger than this is not one
 MAX_UID = 2 ** 32 - 1  # UIDs are non-zero 32-bit numbers (RFC 3501)
 _UID = re.compile(rb"[1-9][0-9]{0,9}\Z")
@@ -95,12 +95,16 @@ class Config:
     title: str = "New mail to read"
     wake: timedelta = timedelta(0)
     min_gap: timedelta = timedelta(minutes=10)
-    state_file: str = DEFAULT_STATE
+    state_file: str | None = None  # None: a file per mailbox in STATE_DIR
 
     def mailbox_key(self) -> str:
         """Which mailbox a state file belongs to: a hash, so the file names no server or account."""
         raw = json.dumps([self.host.lower(), self.port, self.user, self.mailbox]).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:16]
+
+    def state_path(self) -> str:
+        """The state file: as configured, or one per mailbox, so watchers never share one by default."""
+        return self.state_file or f"{STATE_DIR}/imap-watch-{self.mailbox_key()}.json"
 
 
 def _text(section: dict, key: str, name: str) -> str:
@@ -440,7 +444,7 @@ class Watcher:
     def save(self) -> None:
         self.unsaved = True
         try:
-            save_state(self.cfg.state_file, self.state)
+            save_state(self.cfg.state_path(), self.state)
         except OSError as exc:
             raise StateUnwritable(type(exc).__name__) from None
         self.unsaved = False
@@ -459,7 +463,12 @@ class Watcher:
             self.save()
         s, now = self.state, self.clock()
         uidvalidity, uidnext = self.mailbox.status()
-        if s.mailbox != self.cfg.mailbox_key() or s.uidnext is None:
+        if s.mailbox is not None and s.mailbox != self.cfg.mailbox_key():
+            log.warning("the state file belongs to another mailbox (another watcher's, or this one's before "
+                        "its configuration changed): new baseline, no item; give each watcher its own state file")
+            s.open_item = None  # another watcher's item: not this one to follow
+            self._baseline(uidvalidity, uidnext, now)
+        elif s.uidnext is None:
             log.info("first look at the mailbox: baseline taken, no item")
             self._baseline(uidvalidity, uidnext, now)
         elif s.uidvalidity != uidvalidity:
@@ -570,14 +579,17 @@ def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None) -> Watcher:
         raise ConfigError(f"imap.ca_file: no such file {cfg.ca_file}")
     client = WaypointClient(cfg.url, token, timeout=NETWORK_TIMEOUT)
     return Watcher(cfg, client, Mailbox(cfg, password, connect=connect, ssl_context=ssl_context),
-                   state=load_state(cfg.state_file))
+                   state=load_state(cfg.state_path()))
 
 
 def check(w: Watcher) -> list[str]:
     """--check beyond the files: the state folder, Waypoint (token and track) and one IMAP login.
     Returns the problems found, each one line without secrets or the server's own words."""
     problems = []
-    folder = Path(os.path.expanduser(w.cfg.state_file)).parent
+    if w.state.mailbox is not None and w.state.mailbox != w.cfg.mailbox_key():
+        problems.append(f"state: {w.cfg.state_path()} belongs to another mailbox; give each watcher its own "
+                        f"[state] file (or remove it to start afresh)")
+    folder = Path(os.path.expanduser(w.cfg.state_path())).parent
     probe = folder
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent

@@ -26,5 +26,7 @@ wake = "0m"                     # wake the owner this long after the item is cre
 min_gap = "15m"                 # at least this long between two items
 
 [state]
-# Where the watcher keeps its place (UIDVALIDITY, UIDNEXT, the open item). One file per watcher.
-file = "~/.local/state/waypoint/imap-watch.json"
+# Where the watcher keeps its place (UIDVALIDITY, UIDNEXT, the open item). Leave it out: the default
+# is a file per mailbox, ~/.local/state/waypoint/imap-watch-<hash of server, port, user, mailbox>.json,
+# so a copy of this file for a second mailbox gets its own. If you set it, give each watcher its own.
+# file = "~/.local/state/waypoint/imap-watch-work.json"

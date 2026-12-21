@@ -256,7 +256,10 @@ does.
 
 The state file is JSON, written to a 0600 temporary file in the same folder, flushed and renamed, so
 it is either the old state or the new one. It names the mailbox only by a hash of server, port, user
-and mailbox name. A file that can't be read as state is replaced by a new baseline, with a warning.
+and mailbox name, and by default its path holds that hash too (`imap-watch-<hash>.json`), so two
+watchers never share a file unless configured to. A file that can't be read as state, whose fields
+don't fit together, or that belongs to another mailbox is replaced by a new baseline, with a warning
+(the open item of another mailbox's state is not followed).
 
 ## The MCP server
 

@@ -219,7 +219,7 @@ when mail arrives in a mailbox, instead of polling the mail itself. One file per
 kept by the Unix user it runs as. The commented example is
 [`imap-watch.example.toml`](../imap-watch.example.toml). Unknown sections and keys are refused.
 `waypoint-imap-watch --config FILE --check` checks the file and the permissions of the token and
-password files, reaches Waypoint (the token works, the track exists), logs in to the mail server
+password files and that the state file is this mailbox's, reaches Waypoint (the token works, the track exists), logs in to the mail server
 once and asks for the mailbox's status, then exits: 0 when all is well, 1 with one line per problem,
 2 for a configuration error. It changes nothing, in Waypoint or in the mailbox.
 
@@ -263,7 +263,7 @@ nothing else: no sender, subject, address or text.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `file` | `"~/.local/state/waypoint/imap-watch.json"` | Where the watcher keeps its place: the mailbox's `UIDVALIDITY` and `UIDNEXT`, the open item, the last creation time. Written atomically, mode 0600, its folder created 0700. Give each watcher its own file; a file left by another mailbox is not used (a new baseline is taken). |
+| `file` | `~/.local/state/waypoint/imap-watch-<key>.json`, `<key>` a hash of server, port, user and mailbox | Where the watcher keeps its place: the mailbox's `UIDVALIDITY` and `UIDNEXT`, the open item, the last creation time. Written atomically, mode 0600, its folder created 0700. The default is one file per mailbox, so two watchers never share one; if you set it, give each watcher its own. A file left by another mailbox is not used: the watcher logs a warning and takes a new baseline, and `--check` reports it. |
 
 **Fixed timings of the watcher**: every IMAP and Waypoint call times out after 30 s; after a failed
 round at the mail server it waits 30 s, doubling to 15 minutes, and never less than `poll`; a kept

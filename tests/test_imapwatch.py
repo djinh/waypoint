@@ -6,6 +6,7 @@ server on 127.0.0.1 with a certificate made for the test. No network, no real ac
 
 from __future__ import annotations
 
+import dataclasses
 import imaplib
 import json
 import logging
@@ -169,7 +170,7 @@ def setup(tmp_path, server, tokens, tracks, srv):
         cfg = make_cfg(tmp_path, url=server.base, **kw)
         c = client or WaypointClient(server.base, tokens["agent-c"], timeout=10)
         return Watcher(cfg, c, Mailbox(cfg, PASSWORD, connect=srv.connect), clock=clock,
-                       state=imapwatch.load_state(cfg.state_file))
+                       state=imapwatch.load_state(cfg.state_path()))
 
     return make, clock
 
@@ -579,7 +580,7 @@ def test_a_state_file_without_since_is_a_new_baseline_not_a_crash(setup, srv, st
     assert len(open_items(store, who)) == 1
 
 
-def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp_path):
+def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp_path, caplog):
     make, clock = setup
     w = make()
     w.round()
@@ -587,6 +588,27 @@ def test_a_state_file_of_another_mailbox_is_not_used(setup, srv, store, who, tmp
     w2 = make(mailbox="Archive")
     w2.round()  # same file, another mailbox: baseline, no item
     assert open_items(store, who) == []
+    [warn] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "belongs to another mailbox" in warn.getMessage()
+
+
+def test_watchers_of_two_mailboxes_keep_their_own_state_by_default(setup, srv, store, who, tmp_path,
+                                                                     monkeypatch):
+    """Review finding 2: a copied config without [state] file must not share one state file."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    make, clock = setup
+    inbox = make(state_file=None)
+    archive = make(state_file=None, mailbox="Archive", title="New archive mail")
+    assert inbox.cfg.state_path() != archive.cfg.state_path()
+    assert inbox.cfg.state_path().startswith("~/.local/state/waypoint/imap-watch-")
+    inbox.round()
+    archive.round()
+    srv.deliver()
+    # both restart (their state comes from their files again), then look
+    inbox, archive = make(state_file=None), make(state_file=None, mailbox="Archive", title="New archive mail")
+    inbox.round()
+    archive.round()
+    assert sorted(i["title"] for i in open_items(store, who)) == ["New archive mail", "New mail to read"]
 
 
 # ---------------------------------------------------------------------- configuration and files
@@ -596,10 +618,12 @@ def example_text(tmp_path) -> str:
     text = (ROOT / "imap-watch.example.toml").read_text(encoding="utf-8")
     for old, new in (('"~/.config/waypoint/tokens/mail-watch.token"', "w.token"),
                      ('"~/.config/waypoint/imap-password"', "imap.pass"),
-                     ('"~/.local/state/waypoint/imap-watch.json"', "state.json")):
+                     ):
         assert old in text, old
         text = text.replace(old, f'"{tmp_path / new}"')
-    return text
+    old = '# file = "~/.local/state/waypoint/imap-watch-work.json"'
+    assert old in text  # left out in the example: the default is a file per mailbox
+    return text.replace(old, f'file = "{tmp_path / "state.json"}"')
 
 
 def test_example_config_loads(tmp_path):
@@ -622,7 +646,10 @@ def test_defaults(tmp_path):
     cfg = imapwatch.load(str(p))
     assert (cfg.url, cfg.port, cfg.mailbox, cfg.poll, cfg.wake, cfg.min_gap, cfg.ca_file) == (
         "http://127.0.0.1:7130", 993, "INBOX", timedelta(minutes=1), timedelta(0), timedelta(minutes=10), None)
-    assert cfg.state_file == "~/.local/state/waypoint/imap-watch.json"
+    assert cfg.state_file is None
+    assert re.fullmatch(r"~/\.local/state/waypoint/imap-watch-[0-9a-f]{16}\.json", cfg.state_path())
+    other = dataclasses.replace(cfg, mailbox="Archive")
+    assert other.state_path() != cfg.state_path()
 
 
 @pytest.mark.parametrize("change,err", [
@@ -715,6 +742,18 @@ def test_check_reports_each_problem(tmp_path, server, tokens, srv, capsys):
     assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 1
     err = capsys.readouterr().err
     assert "no track mail" in err and "imap: login: error" in err and PASSWORD not in err
+
+
+def test_check_reports_a_state_file_of_another_mailbox(tmp_path, server, tokens, store, who, srv, capsys):
+    store.put_track(who("agent-a"), "mail", {"title": "Mail"})
+    files(tmp_path)
+    (tmp_path / "w.token").write_text(tokens["agent-c"] + "\n")
+    imapwatch.save_state(str(tmp_path / "state.json"), State(mailbox="0123456789abcdef", uidvalidity=1, uidnext=2,
+                                                            since=fmt(T0)))
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+    assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 1
+    assert "belongs to another mailbox" in capsys.readouterr().err
 
 
 def test_check_with_a_wrong_token(tmp_path, server, srv, store, who, capsys):
