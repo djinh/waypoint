@@ -9,6 +9,7 @@ from __future__ import annotations
 import imaplib
 import json
 import logging
+import os
 import re
 import shutil
 import socket
@@ -47,6 +48,7 @@ class FakeServer:
         self.login_ok = True
         self.caps = ("IMAP4REV1", "UNSELECT")
         self.contexts: list[ssl.SSLContext] = []
+        self.search_answer: bytes | None = None  # a raw UID SEARCH answer, to play a hostile server
 
     def deliver(self, n=1):
         for _ in range(n):
@@ -102,6 +104,8 @@ class FakeIMAP:
     def uid(self, command, *args):
         assert command == "SEARCH" and self.selected
         self._rec("UID SEARCH")
+        if self.srv.search_answer is not None:
+            return "OK", [self.srv.search_answer]
         first = int(re.fullmatch(r"UID (\d+):\*", args[0]).group(1))
         found = [u for u in self.srv.uids if u >= first]
         if not found and self.srv.uids:
@@ -455,6 +459,59 @@ def test_the_password_never_shows(setup, srv, caplog, tmp_path, capsys):
     w.run(stop=lambda: len(slept) >= 2, sleep=slept.append)
     assert PASSWORD not in caplog.text and PASSWORD not in repr(w.mailbox) and PASSWORD not in repr(w)
     assert "AUTHENTICATIONFAILED" not in caplog.text  # the server's own words are not passed on
+
+
+@pytest.mark.parametrize("answer", [b"9" * 5000, b"4 4294967296", b"4 0", b"4 x5", b"4 -5"])
+def test_a_hostile_search_answer_is_a_mail_failure_not_a_crash(setup, srv, store, who, caplog, answer):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    srv.search_answer = answer
+    slept = []
+    w.run(stop=lambda: len(slept) >= 2, sleep=slept.append)  # no exception
+    assert slept == [60, 60] and "mail server: search: " in caplog.text
+    assert open_items(store, who) == [] and w.state.uidnext == 4  # nothing taken from that answer
+    srv.search_answer = None
+    w.round()
+    assert len(open_items(store, who)) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_an_unwritable_state_folder_is_logged_and_survived(setup, srv, store, who, tmp_path, caplog):
+    make, clock = setup
+    w = make()
+    w.round()
+    folder = tmp_path / "state"
+    srv.deliver()
+    folder.chmod(0o500)
+    try:
+        slept = []
+        w.run(stop=lambda: len(slept) >= 3, sleep=slept.append)  # no exception
+        assert "state file: cannot write (PermissionError)" in caplog.text
+        assert slept == [60, 60, 120]  # backs off like a mail failure
+        assert len(open_items(store, who)) == 1  # created once, not once per round
+    finally:
+        folder.chmod(0o700)
+    w.round()  # writable again: the state that couldn't be written is written now
+    saved = json.loads((folder / "imap-watch.json").read_text())
+    assert saved["open_item"] == open_items(store, who)[0]["id"]
+
+
+def test_any_other_exception_is_logged_by_type_and_survived(setup, srv, caplog):
+    make, clock = setup
+
+    class Odd:
+        def request(self, method, path, body=None, query=None, timeout=None):
+            raise KeyError("words from somewhere")
+
+    w = make(client=Odd())
+    w.round()
+    srv.deliver()
+    slept = []
+    w.run(stop=lambda: len(slept) >= 2, sleep=slept.append)  # no exception
+    assert "unexpected KeyError" in caplog.text and "words from somewhere" not in caplog.text
+    assert slept == [60, 60] and w.mailbox.conn is None  # the connection was dropped too
 
 
 # ---------------------------------------------------------------------- the state file

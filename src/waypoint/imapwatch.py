@@ -47,6 +47,8 @@ OPEN = ("next", "running", "waiting")
 STATE_VERSION = 1
 DEFAULT_STATE = "~/.local/state/waypoint/imap-watch.json"
 MAX_SECRET = 4096  # a password or token file larger than this is not one
+MAX_UID = 2 ** 32 - 1  # UIDs are non-zero 32-bit numbers (RFC 3501)
+_UID = re.compile(rb"[1-9][0-9]{0,9}\Z")
 
 
 class ConfigError(ValueError):
@@ -56,6 +58,11 @@ class ConfigError(ValueError):
 class MailUnavailable(Exception):
     """The mail server could not be reached, refused the login or answered unexpectedly. The
     message names the step and the kind of failure, never the server's own words."""
+
+
+class StateUnwritable(Exception):
+    """The state file could not be written (a full disk, a folder that lost its permissions). The
+    state stays in memory and is written again at the start of the next round."""
 
 
 # ---------------------------------------------------------------------- configuration
@@ -299,7 +306,12 @@ class Mailbox:
         self._step("examine", conn.select, _quote(self.cfg.mailbox), True)
         try:
             data = self._step("search", conn.uid, "SEARCH", f"UID {first_uid}:*")
-            uids = [int(x) for x in b" ".join(d for d in data if isinstance(d, bytes)).split() if x.isdigit()]
+            uids = []
+            for token in b" ".join(d for d in data if isinstance(d, bytes)).split():
+                if not _UID.match(token) or int(token) > MAX_UID:
+                    self.drop()
+                    raise MailUnavailable("search: numbers out of range")
+                uids.append(int(token))
         finally:
             if self.conn is conn:
                 caps = getattr(conn, "capabilities", ()) or ()
@@ -416,9 +428,15 @@ class Watcher:
     mailbox: Mailbox
     clock: object = _now
     state: State = field(default_factory=State)
+    unsaved: bool = False  # the state in memory is newer than the file
 
     def save(self) -> None:
-        save_state(self.cfg.state_file, self.state)
+        self.unsaved = True
+        try:
+            save_state(self.cfg.state_file, self.state)
+        except OSError as exc:
+            raise StateUnwritable(type(exc).__name__) from None
+        self.unsaved = False
 
     def _baseline(self, uidvalidity: int, uidnext: int, now: datetime) -> None:
         s = self.state
@@ -428,7 +446,10 @@ class Watcher:
     # ------------------------------------------------------------------ one round
     def round(self) -> None:
         """Look at the mailbox once and do what it calls for. Raises MailUnavailable or Unavailable
-        when the mail server or Waypoint can't be reached; the state is then as it was."""
+        when the mail server or Waypoint can't be reached (the state is then as it was), and
+        StateUnwritable when the state file can't be written (the state is kept in memory)."""
+        if self.unsaved:
+            self.save()
         s, now = self.state, self.clock()
         uidvalidity, uidnext = self.mailbox.status()
         if s.mailbox != self.cfg.mailbox_key() or s.uidnext is None:
@@ -493,16 +514,27 @@ class Watcher:
 
     # ------------------------------------------------------------------ the loop
     def run(self, stop=lambda: False, sleep=time.sleep) -> None:
+        """Rounds until stop(): no exception escapes it but KeyboardInterrupt and SystemExit, so
+        nothing a server answers and no local failure crash the watcher (or, under systemd's
+        Restart=always, make it crash again every 30 seconds)."""
         backoff = 0
+
+        def back_off() -> float:
+            nonlocal backoff
+            backoff = min(backoff * 2, BACKOFF_MAX) if backoff else BACKOFF_FIRST
+            return max(backoff, self.cfg.poll.total_seconds())
+
         while not stop():
             try:
                 self.round()
                 backoff = 0
                 wait = self.cfg.poll.total_seconds()
             except MailUnavailable as e:
-                backoff = min(backoff * 2, BACKOFF_MAX) if backoff else BACKOFF_FIRST
-                wait = max(backoff, self.cfg.poll.total_seconds())
+                wait = back_off()
                 log.warning("mail server: %s; trying again in %d s", e, wait)
+            except StateUnwritable as e:
+                wait = back_off()
+                log.error("state file: cannot write (%s); trying again in %d s", e, wait)
             except Unavailable:
                 wait = self.cfg.poll.total_seconds()
                 log.warning("Waypoint unavailable; trying again in %d s", wait)
@@ -510,6 +542,11 @@ class Watcher:
                 wait = max(self.cfg.poll.total_seconds(), 300)
                 log.error("Waypoint refused: %s%s; trying again in %d s", e.code,
                           f" (field {e.field})" if e.field else "", wait)
+            except Exception as e:  # a bug, or an answer nothing above expected: never a crash
+                self.mailbox.drop()
+                wait = back_off()
+                # the type only: the text could carry a server's words
+                log.error("unexpected %s; trying again in %d s", type(e).__name__, wait)
             if not stop():
                 sleep(wait)
         self.mailbox.drop()

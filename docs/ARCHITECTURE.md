@@ -229,7 +229,11 @@ Every call has a 30-second timeout. A failure drops the connection; a kept conne
 replaced once at once (the server closed it meanwhile), otherwise the watcher waits 30 seconds,
 doubling to 15 minutes, and never less than `poll`. Error messages name the step and the kind of
 failure (`login: error`, `connect: SSLCertVerificationError`), never the server's words, and the
-password is never logged.
+password is never logged. An answer out of bounds (a UID that is not a number from 1 to 2^32-1, of
+at most 10 digits) counts as such a failure; nothing from it is kept. No exception leaves the loop:
+a state file that can't be written is logged ("state file: cannot write (PermissionError)"), kept
+in memory, written again at the start of every round and retried with the same pauses; anything
+unexpected is logged by its type only, the connection dropped, and the round retried the same way.
 
 **Items.** The state is the mailbox's `UIDVALIDITY`, a baseline `UIDNEXT` (mail below it is accounted
 for) and when it was taken, the open item's id, and when the last item was created:

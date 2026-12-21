@@ -267,5 +267,6 @@ nothing else: no sender, subject, address or text.
 
 **Fixed timings of the watcher**: every IMAP and Waypoint call times out after 30 s; after a failed
 round at the mail server it waits 30 s, doubling to 15 minutes, and never less than `poll`; a kept
-connection the server closed is replaced at once, once; after Waypoint refused a request it waits 5
-minutes (Waypoint unavailable: `poll`).
+connection the server closed is replaced at once, once; a state file that can't be written, or any
+other unexpected failure, is retried with the same pauses as the mail server; after Waypoint refused
+a request it waits 5 minutes (Waypoint unavailable: `poll`).
