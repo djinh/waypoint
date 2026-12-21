@@ -1,0 +1,24 @@
+# The mail watcher, as a systemd *user* unit: one per watched mailbox.
+# Install: ~/.config/systemd/user/waypoint-imap-watch.service, then
+#   systemctl --user enable --now waypoint-imap-watch
+# and `loginctl enable-linger <user>` so it runs without a login. See docs/INSTALL.md.
+# For a second mailbox, copy it as waypoint-imap-watch-NAME.service with its own --config file,
+# and give that file its own [state] file.
+
+[Unit]
+Description=Waypoint mail watcher: an item when new mail arrives
+Documentation=https://github.com/djinh/waypoint/blob/main/docs/INSTALL.md
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/waypoint-imap-watch --config %h/.config/waypoint/imap-watch.toml
+Restart=always
+RestartSec=30
+# Exit status 2 is a configuration error: restarting would not fix it.
+RestartPreventExitStatus=2
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
