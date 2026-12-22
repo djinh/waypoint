@@ -79,7 +79,7 @@ class Settings:
 class Transition:
     """A derived change that someone may need to hear about (the deliveries part acts on these)."""
 
-    kind: str  # "unblocked" | "replan" | "late" | "at_risk"
+    kind: str  # "unblocked" | "met" | "replan" | "late" | "at_risk"
     item: str
     owner: str
     because: list[str] = field(default_factory=list)
@@ -1008,6 +1008,14 @@ class Store:
         # 2. derived states
         state = {n: r["state"] for n, r in rows.items()}
         for n, r in rows.items():
+            if r["state"] == "running" and n in newly_met:
+                # a running item's state isn't derived, so no "unblocked" follows: tell its owner that
+                # what it waits on came about (it may have added the wait while running, to be woken)
+                pending = [x["dep"] for x in by_item.get(n, []) if not x["met"]]
+                transitions.append(Transition("met", item_id(n), r["owner"],
+                                              newly_met[n] + [f"pending:{item_id(d) if d else 'time'}"
+                                                              for d in pending]))
+                continue
             if r["state"] not in ("next", "waiting"):
                 continue
             new = "next" if all(x["met"] for x in by_item.get(n, [])) else "waiting"

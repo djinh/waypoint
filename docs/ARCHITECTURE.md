@@ -24,7 +24,7 @@ in [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml).
 | `wp.py` | `wp`, the command line: the same operations for scripts and humans, plus tracks and clients. |
 | `present.py` | Shared by the MCP server and `wp`: reading times, conditions and ids people type; one-line items. |
 | `adapters.py` | The adapters: `tmux` (types into an empty input box only), `push` (the summary only), `webhook` (the delivery as JSON). |
-| `messages.py` | `Outbox`: composes messages (text for agents, a title-and-owner summary for push) and writes them; turns `unblocked` and `replan` transitions into messages. |
+| `messages.py` | `Outbox`: composes messages (text for agents, a title-and-owner summary for push) and writes them; turns `unblocked`, `met` (a running item's condition; sent as kind `unblocked`) and `replan` transitions into messages. |
 | `schema.py` | Validates request bodies against the contract's own schemas (`openapi.json`, a copy of `docs/api/openapi.yaml`). |
 | `content.py` | The content check on free text. |
 | `db.py` | SQLite connection settings and the numbered migrations. |
@@ -78,7 +78,7 @@ Every write runs in one transaction (`BEGIN IMMEDIATE`), and inside it, after th
 It recomputes the whole graph each time. That keeps the rules in one place and the picture
 consistent; a group of agents has hundreds of open items, not millions. Each change is written
 with a history event, and the changes someone should hear about come back as `Transition`s
-(`unblocked`, `replan`, `late`, `at_risk`). Listeners registered on the store get them inside the
+(`unblocked`, `met` for a running item's condition, `replan`, `late`, `at_risk`). Listeners registered on the store get them inside the
 same transaction, so a wake-up commits or rolls back together with the change that caused it.
 
 ## The scheduler
