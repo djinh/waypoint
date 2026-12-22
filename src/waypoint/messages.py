@@ -111,8 +111,14 @@ class Outbox:
     def on_transitions(self, c, transitions: list[Transition]) -> None:
         for t in transitions:
             row = self.item_row(c, item_num(t.item))
-            if t.kind in ("unblocked", "met", "replan") and self.store.actor == row["owner"]:
-                continue  # the owner's own write caused it: it knows already
+            if self.store.actor == row["owner"] and (
+                    t.kind == "replan"
+                    or t.kind in ("unblocked", "met")
+                    and all(b.startswith(("W-", "pending:")) for b in t.because)):
+                # the owner's own write caused it (it closed what was met): it knows already. A time
+                # that passed is no write of the owner's, even when the owner's write is what
+                # brought the recompute about before the scheduler's pass did
+                continue
             if t.kind == "unblocked":
                 self._unblocked(c, row, t.because)
             elif t.kind == "met":

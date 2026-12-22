@@ -170,6 +170,28 @@ def test_a_running_owner_that_meets_its_own_wait_is_not_told(store, sched, mk, w
     assert messages(store) == []
 
 
+@pytest.mark.parametrize("state", ["next", "running"])
+def test_a_passed_time_is_told_even_when_the_owner_writes_first(store, sched, mk, who, state):
+    """The time passes, and the owner's write comes before the scheduler's pass: the recompute that
+    meets the condition runs in the owner's write, but the owner didn't meet it."""
+    extra = {"state": "running"} if state == "running" else {}
+    item = mk("agent-a", "Rotate credentials", waits_on=[{"time": "2026-03-10T11:00:00Z"}], **extra)
+    store.clock.advance(minutes=91)
+    store.patch_item(who("agent-a"), item["id"], {"note": "still on it"})
+    (m,) = [m for m in messages(store) if m["kind"] == "unblocked"]
+    then = "can start" if state == "next" else "can go on"
+    assert m["recipient"] == "agent-a" and m["text"] == f"12:00 has passed; W-1 (Rotate credentials) {then}"
+
+
+def test_the_owner_closing_what_it_waits_on_and_a_passed_time_is_still_told(store, sched, mk, who):
+    mine = mk("agent-a", "Prepare", label="prepare")
+    mk("agent-a", "Release", label="release", waits_on=[{"item": mine["id"]}, {"time": "2026-03-10T11:00:00Z"}])
+    store.clock.advance(minutes=91)
+    store.patch_item(who("agent-a"), mine["id"], {"state": "done"})
+    (m,) = [m for m in messages(store) if m["kind"] == "unblocked"]
+    assert m["text"] == "W-1 (prepare) is done; 12:00 has passed; W-2 (release) can start"
+
+
 def test_dropped_asks_dependents_to_replan(store, sched, mk, who):
     hot = mk("agent-a", "Hotfix 2.3.5")
     mk("agent-b", "Deploy hotfix", waits_on=[{"item": hot["id"]}])
