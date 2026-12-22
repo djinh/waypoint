@@ -111,15 +111,21 @@ class Outbox:
     def on_transitions(self, c, transitions: list[Transition]) -> None:
         for t in transitions:
             row = self.item_row(c, item_num(t.item))
-            if t.kind in ("unblocked", "replan") and self.store.actor == row["owner"]:
+            if t.kind in ("unblocked", "met", "replan") and self.store.actor == row["owner"]:
                 continue  # the owner's own write caused it: it knows already
             if t.kind == "unblocked":
                 self._unblocked(c, row, t.because)
+            elif t.kind == "met":
+                self._unblocked(c, row, [b for b in t.because if not b.startswith("pending:")],
+                                pending=[b[len("pending:"):] for b in t.because if b.startswith("pending:")])
             elif t.kind == "replan":
                 self._replan(c, row, t.because)
             # 'late' and 'at_risk' are told by the overdue ladder (nudge, flag), not at once
 
-    def _unblocked(self, c, row, because: list[str]) -> None:
+    def _unblocked(self, c, row, because: list[str], pending: list[str] | None = None) -> None:
+        """"... is done; W-2 (...) can start". pending is None for an item that just became next; a
+        list (maybe empty) for a running item, whose state doesn't change: it can go on, or still
+        waits on the rest."""
         parts, late, fell = [], None, None
         for b in because:
             if b.startswith("W-"):
@@ -129,7 +135,14 @@ class Outbox:
                 late = late or self.late_for(b)
                 fell = fell or (b if late else None)
         lead = "; ".join(parts) + "; " if parts else ""
-        text = f"{lead}{self.ref(row)} can start{self.late_note(fell, late) if late else ''}"
+        if pending is None:
+            then = "can start"
+        elif not pending:
+            then = "can go on"
+        else:
+            rest = [self.ref(self.item_row(c, item_num(p))) if p.startswith("W-") else "a time" for p in pending]
+            then = "still waits on " + ", ".join(rest)
+        text = f"{lead}{self.ref(row)} {then}{self.late_note(fell, late) if late else ''}"
         self.add(c, row["owner"], "unblocked", row, text, items=[b for b in because if b.startswith("W-")],
                  fell_due_at=fell, late=late)
 

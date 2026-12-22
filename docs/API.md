@@ -384,7 +384,7 @@ A message (`Delivery`):
 | `kind` | Sent to | When |
 | --- | --- | --- |
 | `wake` | owner | The item's `wake_at` passed. |
-| `unblocked` | owner | A condition was met (an item done, a time passed) and the item is now `next`. |
+| `unblocked` | owner | A condition was met (an item done, a time passed) and the item is now `next` ("… can start"). A `running` item, whose state isn't derived, gets it too when one of its conditions is met: "… can go on" once all are met, otherwise "… still waits on …". The owner's own write that meets a condition sends nothing. |
 | `replan` | owner | An item it waits on was dropped. |
 | `at_risk` | owner | Something it waits on reached the ladder's `flag` step. |
 | `nudge` | owner | Ladder step: the item is late. |

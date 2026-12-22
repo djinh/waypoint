@@ -114,6 +114,62 @@ def test_time_condition_unblocks_on_a_pass(store, sched, mk):
     assert m["kind"] == "unblocked" and m["text"] == "12:00 has passed; W-1 (Rotate credentials) can start"
 
 
+def test_a_wait_added_to_a_running_item_wakes_it_when_met(store, sched, mk, who):
+    """A running item's state isn't derived, so meeting its wait changes no state; the owner is told
+    anyway (it may have added the wait to be woken, e.g. after asking a question)."""
+    work = mk("agent-b", "Migration tool", label="migration", state="running")
+    q = mk("alice", "Choose the strategy", caller="agent-b", kind="decision", question={"text": "Which?"})
+    store.patch_item(who("agent-b"), work["id"], {"add_waits_on": [{"item": q["id"]}]})
+    assert store.get_item(work["id"])["state"] == "running" and messages(store) == []
+    store.patch_item(who("alice"), q["id"], {"state": "done", "note": "online"})
+    (m,) = messages(store)
+    assert (m["kind"], m["recipient"], m["item"], m["items"]) == ("unblocked", "agent-b", 1, ["W-2"])
+    assert m["text"] == "W-2 (Choose the strategy) is done; W-1 (migration) can go on"
+    assert store.get_item(work["id"])["state"] == "running"
+    events = [h["event"] for h in store.get_item(work["id"], history=True)["history"]]
+    assert events.count("condition_met") == 1 and "message" in events
+
+
+def test_a_running_item_with_more_to_wait_for_hears_what_is_left(store, sched, mk, who):
+    a = mk("agent-a", "Soak", label="soak")
+    b = mk("agent-c", "Sign-off", label="sign-off")
+    mk("agent-b", "Release", label="release", state="running", waits_on=[{"item": a["id"]}, {"item": b["id"]}])
+    store.patch_item(who("agent-a"), a["id"], {"state": "done"})
+    (m,) = messages(store)
+    assert m["text"] == "W-1 (soak) is done; W-3 (release) still waits on W-2 (sign-off)"
+    store.patch_item(who("agent-c"), b["id"], {"state": "done"})
+    m = messages(store)[-1]
+    assert m["text"] == "W-2 (sign-off) is done; W-3 (release) can go on"
+
+
+def test_a_running_items_time_condition_is_told_on_a_pass(store, sched, mk):
+    mk("agent-a", "Rotate credentials", state="running", waits_on=[{"time": "2026-03-10T11:00:00Z"}])
+    store.clock.advance(hours=2)
+    sched.run_pass()
+    (m,) = [m for m in messages(store) if m["kind"] == "unblocked"]  # (its running lease is checked too)
+    assert m["text"] == "12:00 has passed; W-1 (Rotate credentials) can go on"
+    sched.run_pass()
+    assert len([m for m in messages(store) if m["kind"] == "unblocked"]) == 1  # once
+
+
+def test_a_next_item_that_gains_a_wait_is_woken_as_before(store, sched, mk, who):
+    work = mk("agent-b", "Migration tool", label="migration")
+    gate = mk("agent-a", "Gate")
+    store.patch_item(who("agent-b"), work["id"], {"add_waits_on": [{"item": gate["id"]}]})
+    assert store.get_item(work["id"])["state"] == "waiting"
+    store.patch_item(who("agent-a"), gate["id"], {"state": "done"})
+    (m,) = messages(store)
+    assert m["text"] == "W-2 (Gate) is done; W-1 (migration) can start"
+    assert store.get_item(work["id"])["state"] == "next"
+
+
+def test_a_running_owner_that_meets_its_own_wait_is_not_told(store, sched, mk, who):
+    mine = mk("agent-b", "Prepare")
+    mk("agent-b", "Release", state="running", waits_on=[{"item": mine["id"]}])
+    store.patch_item(who("agent-b"), mine["id"], {"state": "done"})
+    assert messages(store) == []
+
+
 def test_dropped_asks_dependents_to_replan(store, sched, mk, who):
     hot = mk("agent-a", "Hotfix 2.3.5")
     mk("agent-b", "Deploy hotfix", waits_on=[{"item": hot["id"]}])
