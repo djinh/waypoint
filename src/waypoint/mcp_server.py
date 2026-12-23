@@ -281,6 +281,12 @@ def build(client: WaypointClient, me: str) -> MCPServer:
         body = {k: v for k, v in (("title", title), ("track", track), ("owner", owner), ("label", label),
                                   ("note", note), ("window", window), ("overlap", overlap), ("catch_up", catch_up),
                                   ("checkin", checkin), ("checkin_by", checkin_by), ("state", state)) if v is not None}
+        for k in ("label", "note"):
+            if body.get(k) == "":
+                if id:
+                    body[k] = None
+                else:
+                    del body[k]
         if schedule:
             body["schedule"] = to_schedule(schedule)
         if id:

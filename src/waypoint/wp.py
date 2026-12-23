@@ -384,6 +384,12 @@ def run_recur(args, api, show) -> int:
                                                  ("overlap", "overlap"), ("catch_up", "catch_up"),
                                                  ("checkin", "checkin"), ("checkin_by", "checkin_by"))
                 if getattr(args, a, None) is not None}
+        for k in ("label", "note"):
+            if body.get(k) == "":
+                if args.action == "add":
+                    del body[k]
+                else:
+                    body[k] = None
         if args.schedule:
             body["schedule"] = to_schedule(args.schedule)
         r = api("POST", "/v1/recurrences", body) if args.action == "add" else \
