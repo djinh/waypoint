@@ -184,6 +184,11 @@ checked (pending). Waypoint being down means back-off (1, 2, 4 … 60 seconds).
 It types a message into the recipient's pane, but only into an empty input box, and then checks that
 the session took it. Text it didn't type is never touched.
 
+**Finding the pane.** The configured target is resolved with exact names: `main` becomes `=main:` for
+pane commands and `=main` for `has-session`, and a window name `build` becomes `=build`. tmux would
+otherwise take a name as the start of a longer one, so with `main` not running a message would land in
+`main-2`. Pane, window and session ids (`%3`, `@1`, `$0`) are used as they are.
+
 **Finding the input box.** The adapter captures the pane with its colours (`capture-pane -p -e`). The
 input box is what lies between the last two horizontal rules; a rule may carry a short label, such as
 the session name Claude Code draws into the top rule of a named session. Colours and suggestions are

@@ -9,6 +9,7 @@ URLs. Pane addresses, push URLs and webhook URLs come only from the deliverer's 
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
@@ -217,6 +218,23 @@ def ref_line(delivery: dict) -> str:
     return f"wake-up for {item} ({word}): read it with wp_get {item}"
 
 
+def exact_targets(target: str) -> tuple[str, str]:
+    """(the pane target, the session target) for tmux, matching the session NAME exactly. tmux takes
+    `-t name` as an exact name first, then as the start of a name, then as a pattern, so with `agent`
+    not running, `-t agent` would reach `agent-two` and type into the wrong session. `=name:` (pane
+    commands) and `=name` (has-session) match only that name. Ids (`%3`, `@1`, `$0`) and targets that
+    already start with `=` are left as they are."""
+    if not target or target[0] in "%@$=":
+        return target, target.split(":", 1)[0]
+    name, _, rest = target.partition(":")
+    window, dot, pane = rest.partition(".")
+    # a window NAME is matched by its beginning too (`build` reaches `build-2`): `=build` is exact.
+    # Indexes, ids and tmux's special tokens (+, -, !, ^, $, {…}) stay as they are.
+    if window and not window.isdigit() and window[0] not in "@!+-^${=":
+        window = "=" + window
+    return f"={name}:{window}{dot}{pane}", f"={name}"
+
+
 class TmuxAdapter:
     """Types the message into a tmux pane, but only into an empty input box.
 
@@ -258,7 +276,8 @@ class TmuxAdapter:
         self._sleep = sleep
         self._clock = clock
         self._hold_until = 0.0
-        self.target = target
+        self.target = target  # as configured, for the log
+        self._pane, self._session = exact_targets(target)
         self.socket = socket
         self.prefix = prefix
         self.message = message
@@ -291,7 +310,7 @@ class TmuxAdapter:
         return self._run(base + list(args))
 
     def capture(self) -> str | None:
-        code, out = self._tmux("capture-pane", "-p", "-e", "-t", self.target)
+        code, out = self._tmux("capture-pane", "-p", "-e", "-t", self._pane)
         return out if code == 0 else None
 
     def ready(self):
@@ -310,7 +329,7 @@ class TmuxAdapter:
         confirmed (GRACE)."""
         if self._clock() < self._hold_until or self._checks:
             return RETRY  # a pending line is settled only by its own re-check: until then, nothing else
-        code, out = self._tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}")
+        code, out = self._tmux("display-message", "-p", "-t", self._pane, "#{pane_in_mode}")
         mode = out.strip() if code == 0 else None
         if mode in ("0", "1"):
             self._missing_since = self._missing_last = None
@@ -335,8 +354,7 @@ class TmuxAdapter:
         """Called after display-message failed (not 127) or gave unexpected output. True once the
         target's session has been missing for GONE seconds; a gap longer than GONE between missing
         looks starts the timer over, and exit 127 (tmux timeout or missing binary) is never missing."""
-        session = self.target.split(":", 1)[0]
-        code, _ = self._tmux("has-session", "-t", session)
+        code, _ = self._tmux("has-session", "-t", self._session)
         if code == 0:
             self._missing_since = self._missing_last = None
             return False
@@ -352,7 +370,7 @@ class TmuxAdapter:
         """True if the pane is in a mode (copy mode, a choose list), or tmux can't say. capture-pane
         still shows the normal screen then, but keys go to the mode: an Enter there would end a
         person's copy mode and copy their selection."""
-        code, out = self._tmux("display-message", "-p", "-t", self.target, "#{pane_in_mode}")
+        code, out = self._tmux("display-message", "-p", "-t", self._pane, "#{pane_in_mode}")
         return code != 0 or out.strip() != "0"
 
     def tidy(self) -> None:
@@ -431,7 +449,7 @@ class TmuxAdapter:
         state = self.ready()
         if state is not True:
             return state
-        code, _ = self._tmux("send-keys", "-t", self.target, "-l", "--", text)
+        code, _ = self._tmux("send-keys", "-t", self._pane, "-l", "--", text)
         if code != 0:
             return RETRY
         name = delivery.get("id", "") or "a message"
@@ -516,7 +534,7 @@ class TmuxAdapter:
             log.warning("pane %s: %s's line is typed, but the pane is in a mode; left alone", self.target, name)
             return Undeliverable("typed, but not submitted")
         for attempt in range(2):
-            code, _ = self._tmux("send-keys", "-t", self.target, "Enter")
+            code, _ = self._tmux("send-keys", "-t", self._pane, "Enter")
             if code != 0:
                 return Undeliverable("typed, but Enter failed")
             seen = self._watch(ours)
@@ -610,7 +628,7 @@ class TmuxAdapter:
         for i in range(len(box) + 1):
             if i and self._in_mode():
                 return False
-            code, _ = self._tmux("send-keys", "-t", self.target, "C-u")
+            code, _ = self._tmux("send-keys", "-t", self._pane, "C-u")
             if code != 0:
                 return False
             self._sleep(self.settle)
@@ -627,19 +645,31 @@ class TmuxAdapter:
 
 # ---------------------------------------------------------------------- HTTP adapters
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirected POST would be followed as a GET without the message (301-303), and a 200 at the
+    end would count as delivered while nothing arrived. A 3xx comes back as an error instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_POST_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post(url: str, data: bytes, headers: dict, timeout: float):
     req = urllib.request.Request(url, data=data, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read(65536)  # the answer's body doesn't matter; never read an endless one
-            return DELIVERED
+        with _POST_OPENER.open(req, timeout=timeout):
+            return DELIVERED  # the status decides; the answer's body is never read
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            return Undeliverable(f"the endpoint redirects (HTTP {e.code}); give its final URL")
         if 400 <= e.code < 500 and e.code not in (408, 429):
             return Undeliverable(f"the endpoint refused it (HTTP {e.code})")
         return RETRY
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         return RETRY
 
 
