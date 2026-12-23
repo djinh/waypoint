@@ -71,10 +71,12 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # with text is not a rule.
 _RULE = re.compile(r"^\s*─{8,}(?: (?!─)[^\n]{1,60}? ─+)?\s*$")
 _PROMPT = re.compile(r"^\s*[❯>]")
-# Claude Code's status line above the input box while a turn runs: a glyph, a verb with "…", then the
-# elapsed time in brackets ("✢ Thinking… (51s · ↓ 3.2k tokens)"). Idle it reads "✻ Worked for 14s".
-# Older versions said "esc to interrupt" there.
-_BUSY = re.compile(r"^\s*\S\s+\S+…\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|esc to interrupt")
+# Claude Code's status line above the input box while a turn runs: a glyph, a verb (or a few words)
+# with "…", then the elapsed time in brackets ("✢ Thinking… (51s · ↓ 3.2k tokens)", "✻ Compacting
+# conversation… (1m 3s · …)"). Idle it reads "✻ Worked for 14s". Older versions said "esc to
+# interrupt" there. A task list may sit between it and the box.
+_BUSY = re.compile(r"^\s*\S\s+\S[^…\n]{0,80}?…\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|esc to interrupt")
+BUSY_LOOK_BACK = 12  # non-empty lines above the box searched for the status line
 # A line submitted while a turn runs leaves the box and waits above it, marked "⎿  Queued · …"
 _QUEUED = re.compile(r"^\s*⎿\s+Queued\b")
 # C0 and C1 control characters and DEL; a message must never act as keys
@@ -112,7 +114,7 @@ def pane_busy(capture: str) -> bool:
     rules = [i for i, line in enumerate(lines) if _RULE.match(line)]
     if len(rules) < 2:
         return False
-    above = [line for line in lines[:rules[-2]] if line.strip()][-4:]
+    above = [line for line in lines[:rules[-2]] if line.strip()][-BUSY_LOOK_BACK:]
     return any(_BUSY.search(line) for line in above)
 
 

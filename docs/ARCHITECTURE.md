@@ -190,9 +190,10 @@ colour.
 - The pane is not in a mode (`#{pane_in_mode}`). In copy mode the screen still shows an empty box, but
   keys go to the mode and the message would be lost.
 - There is an input box. A menu, a dialog or another program has none.
-- No turn is running. During a turn, Claude Code's status line above the box shows a verb with "…" and
-  the elapsed time. A line typed then can be taken as a paste and lose its `Enter`, and the session
-  would only read it at the end of the turn anyway.
+- No turn is running. During a turn, Claude Code's status line above the box shows a verb (or a few
+  words) with "…" and the elapsed time; a task list may sit between it and the box, so the last 12
+  non-empty lines above the box are searched. A line typed then can be taken as a paste and lose its
+  `Enter`, and the session would only read it at the end of the turn anyway.
 - Nothing is left in the box after the prompt sign.
 - No line of the adapter's own is pending in this pane, and the pane is not on hold (both below).
 

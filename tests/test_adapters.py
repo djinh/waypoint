@@ -553,6 +553,9 @@ BUSY_STATUS = [
     f"{ORANGE}·{RESET} {SALMON}Ebbing…{ORANGE} {DIMGREY}(10s · ↓{RESET} {DIMGREY}878 tokens){RESET}",
     f"{ORANGE}✶{RESET} {SALMON}Tinkering…{ORANGE} {DIMGREY}(1h 2m 11s · ↓{RESET} {DIMGREY}5.2k tokens){RESET}",
     "✳ Working… (esc to interrupt)",
+    "✻ Compacting conversation… (1m 3s · ↓ 2.1k tokens)",
+    "✶ Running the test suite… (2m 3s · ↓ 4.4k tokens)",
+    "✶ Baking… (2h 12m 17s · ↓ 129.5k tokens)",  # a real capture, 23 Dec 2026
 ]
 IDLE_STATUS = [
     f"{ORANGE}✻{RESET} {DIMGREY}Worked for 26s · done 1:06 PM{RESET}",
@@ -1735,3 +1738,13 @@ def test_missing_timer_starts_over_after_a_quiet_gap():
     now[0] += 1
     got = adapter.deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+
+def test_a_status_line_above_a_task_list_is_busy():
+    tasks = ["  ⎿  ☒ Read the issue", "     ☐ Write the fix", "     ☐ Add tests", "     ☐ Run the suite",
+             "     ☐ Open the PR"]
+    screen = "\n".join(["✢ Thinking… (51s · ↓ 3.2k tokens)", *tasks, "", RULE, "❯ ", RULE, "  Model · ctx 12%"])
+    assert pane_busy(screen)
+    idle = screen.replace("✢ Thinking… (51s · ↓ 3.2k tokens)", "✻ Worked for 51s")
+    assert not pane_busy(idle)
