@@ -152,6 +152,36 @@ def test_a_running_items_time_condition_is_told_on_a_pass(store, sched, mk):
     assert len([m for m in messages(store) if m["kind"] == "unblocked"]) == 1  # once
 
 
+def test_replacing_waits_on_does_not_report_a_met_condition_again(store, sched, mk, who):
+    gate = mk("agent-b", "Gate")
+    item = mk("agent-a", "Rotate credentials", state="running",
+              waits_on=[{"time": "2026-03-10T11:00:00Z"}, {"item": gate["id"]}])
+    store.clock.advance(hours=2)
+    sched.run_pass()
+    told = [m for m in messages(store) if m["kind"] == "unblocked"]
+    assert len(told) == 1 and told[0]["text"].startswith("12:00 has passed")
+    # the owner drops the item condition: the time it keeps was met already
+    store.patch_item(who("agent-a"), item["id"], {"waits_on": [{"time": "2026-03-10T11:00:00Z"}]})
+    sched.run_pass()
+    assert [m for m in messages(store) if m["kind"] == "unblocked"] == told
+    got = store.get_item(item["id"], history=True)
+    assert [h["event"] for h in got["history"]].count("condition_met") == 1
+    (cond,) = got["waits_on"]
+    assert cond["met"] and cond["met_at"]
+
+
+def test_replacing_waits_on_with_a_new_condition_still_reports_it(store, sched, mk, who):
+    item = mk("agent-a", "Rotate credentials", state="running", waits_on=[{"time": "2026-03-10T11:00:00Z"}])
+    store.clock.advance(hours=2)
+    sched.run_pass()
+    store.patch_item(who("agent-a"), item["id"], {"waits_on": [{"time": "2026-03-10T11:00:00Z"},
+                                                               {"time": "2026-03-10T12:30:00Z"}]})
+    store.clock.advance(hours=1)
+    sched.run_pass()
+    texts = [m["text"] for m in messages(store) if m["kind"] == "unblocked"]
+    assert len(texts) == 2 and texts[1].startswith("13:30 has passed")
+
+
 def test_a_next_item_that_gains_a_wait_is_woken_as_before(store, sched, mk, who):
     work = mk("agent-b", "Migration tool", label="migration")
     gate = mk("agent-a", "Gate")
