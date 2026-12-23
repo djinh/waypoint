@@ -88,6 +88,74 @@ def test_ask_a_human(mcp_for, store):
     assert "question: Online or in an offline window?" in text and "options: online | offline window" in text
 
 
+def test_ask_with_no_item_waiting(mcp_for, store):
+    a = mcp_for("agent-a")
+    err, text = call(a, "wp_ask", human="alice", title="Choose", question="Online?")
+    assert err and "give for_item" in text and store.items() == []
+    err, text = call(a, "wp_ask", human="alice", title="Choose", question="Online?", track="release",
+                     due="2026-03-12T09:00:00Z")
+    assert not err and text == "Asked alice: W-1 Choose."
+    it = store.get_item("W-1")
+    assert (it["owner"], it["kind"], it["due_at"]) == ("alice", "decision", "2026-03-12T09:00:00Z")
+
+
+def test_ask_for_an_item_on_another_track_with_a_due_time(mcp_for, store):
+    a = mcp_for("agent-a")
+    call(a, "wp_add", title="Migration tool", track="infra")
+    err, _ = call(a, "wp_ask", human="alice", title="Choose", question="Online?", for_item="W-1", track="release",
+                  due="2026-03-12T09:00:00Z")
+    it = store.get_item("W-2")
+    assert not err and (it["track"], it["due_at"]) == ("release", "2026-03-12T09:00:00Z")
+
+
+def test_owner_when_and_links(mcp_for, store):
+    err, text = call(mcp_for("coordinator"), "wp_add", title="Cutover", track="release", kind="event", owner="agent-a",
+                     when="2026-03-12", until="2026-03-13", links=["https://ci.example.org/run/7"])
+    assert not err and "(agent-a, release)" in text and "when 2026-03-12–2026-03-13" in text
+    a = mcp_for("agent-a")
+    assert "link: https://ci.example.org/run/7" in call(a, "wp_get", id="W-1")[1].splitlines()
+    err, _ = call(a, "wp_update", id="W-1", when="2026-03-12T15:00:00+01:00", due="2026-03-12T16:00:00Z")
+    it = store.get_item("W-1")
+    assert not err and it["due_at"] == "2026-03-12T16:00:00Z"
+    assert it["when"] == {"start": "2026-03-12T14:00:00Z", "end": None, "precision": "minute"}
+
+
+def test_empty_values_clear_times_and_waits_on_replaces(mcp_for, store):
+    a = mcp_for("agent-a")
+    for title in ("A", "B"):
+        call(a, "wp_add", title=title, track="release")
+    call(a, "wp_add", title="C", track="release", waits_on=["W-1"], when="2026-03-12", due="2026-03-12T16:00:00Z")
+    err, _ = call(a, "wp_update", id="W-3", waits_on=["W-2"], when="", due="")
+    it = store.get_item("W-3")
+    assert not err and [c["item"] for c in it["waits_on"]] == ["W-2"]
+    assert it["when"] is None and it["due_at"] is None
+    call(a, "wp_update", id="W-3", waits_on=[])
+    assert store.get_item("W-3")["waits_on"] == []
+
+
+def test_get_shows_the_label_and_what_puts_it_at_risk(mcp_for):
+    a = mcp_for("agent-a")
+    call(a, "wp_add", title="Hotfix", track="release")
+    call(a, "wp_add", title="Release", track="release", label="2.4", waits_on=["W-1"])
+    call(a, "wp_update", id="W-1", state="dropped", note="not needed")
+    err, text = call(a, "wp_get", id="W-2")
+    assert not err and "label: 2.4" in text.splitlines() and "at risk from: W-1 (dropped)" in text.splitlines()
+
+
+def test_a_cut_list_says_so(mcp_for, monkeypatch):
+    a = mcp_for("agent-a")
+    real = WaypointClient.request
+
+    def one(self, method, path, body=None, query=None, timeout=None):
+        return real(self, method, path, body, {**query, "limit": 1} if method == "GET" else query, timeout)
+
+    call(a, "wp_add", title="A", track="release")
+    call(a, "wp_add", title="B", track="release")
+    assert "narrow the filter" not in call(a, "wp_list")[1]
+    monkeypatch.setattr(WaypointClient, "request", one)
+    assert call(a, "wp_list")[1].splitlines()[1:] == ["(more; narrow the filter)"]
+
+
 def test_the_daemon_enforces_the_rules(mcp_for):
     a = mcp_for("agent-a")
     call(a, "wp_add", title="Mine", track="release")
@@ -125,6 +193,32 @@ def test_main_needs_a_name_and_a_token(monkeypatch, tmp_path, capsys):
     assert mcp_server.main() == 2
     err = capsys.readouterr().err
     assert "WAYPOINT_NAME" in err and "cannot read the token file" in err and str(tmp_path) not in err
+
+
+def test_main_serves_on_stdio_with_the_default_token_file(monkeypatch, tmp_path, capsys):
+    from waypoint import mcp_server
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("WAYPOINT_NAME", "agent-a")
+    monkeypatch.setenv("WAYPOINT_URL", "http://127.0.0.1:9/")
+    monkeypatch.delenv("WAYPOINT_TOKEN_FILE", raising=False)
+    tf = tmp_path / ".config" / "waypoint" / "tokens" / "agent-a.token"
+    tf.parent.mkdir(parents=True)
+    tf.write_text("t0ken\n")
+    tf.chmod(0o600)
+    ran = []
+
+    class Server:
+        def run(self, transport):
+            ran.append(transport)
+
+    def fake_build(client, me):
+        ran.extend([client.base, me])
+        return Server()
+
+    monkeypatch.setattr(mcp_server, "build", fake_build)
+    assert mcp_server.main() == 0 and ran == ["http://127.0.0.1:9", "agent-a", "stdio"]
+    assert capsys.readouterr().out == ""  # stdout belongs to the protocol
 
 
 def test_ask_for_someone_elses_item_leaves_nothing_behind(mcp_for, store):

@@ -21,6 +21,9 @@ from .messages import TEXT_MAX, Outbox, _cut
 from .store import Client, Store, Transition, item_id
 from .timeutil import fmt, parse_ts
 
+# How often a waiting long-poll looks whether its client is still there, in seconds.
+GONE_CHECK = 1.0
+
 WITHDRAW_ON_CHANGE = ("wake", "nudge", "at_risk", "running_check")
 
 log = logging.getLogger("waypoint.deliveries")
@@ -93,6 +96,7 @@ class Deliveries:
         store.change_listeners.append(self.on_client_change)
         store.listeners.append(self.on_transitions)
         outbox.on_new_message.append(lambda: self.signal.fire())
+        store.route_listeners.append(lambda: self.signal.fire())
 
     def stop(self) -> None:
         self.signal.stop()
@@ -201,15 +205,19 @@ class Deliveries:
                             (caller.name,)).fetchone()
         return parse_ts(row[0]) if row and row[0] else None
 
-    async def long_poll(self, caller: Client, wait: float, limit: int, run) -> list[dict]:
+    async def long_poll(self, caller: Client, wait: float, limit: int, run, is_disconnected=None) -> list[dict]:
         """Answer at once if anything is ready; else hold up to `wait` seconds for a signal or the
         end of a lease. `run` runs a blocking call off the event loop. Once stopped, waiting polls
-        answer at once with no deliveries and new polls do not wait."""
+        answer at once with no deliveries and new polls do not wait. `is_disconnected` (an async
+        callable) is checked before every fetch and every GONE_CHECK seconds of waiting, so a client
+        that went away takes no lease on messages it will never see."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
         while True:
             entry = self.signal.register()
             try:
+                if is_disconnected is not None and await is_disconnected():
+                    return []
                 got = await run(self.fetch, caller, limit)
                 remaining = deadline - loop.time()
                 if got or remaining <= 0 or self.signal.stopped:
@@ -220,10 +228,14 @@ class Deliveries:
                     remaining = min(remaining, max(until_lease, 0.05))
                 if self.signal.stopped:
                     return []
-                try:
-                    await asyncio.wait_for(entry[1].wait(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    pass
+                until = loop.time() + remaining
+                while not entry[1].is_set() and (left := until - loop.time()) > 0:
+                    step = left if is_disconnected is None else min(left, GONE_CHECK)
+                    try:
+                        await asyncio.wait_for(entry[1].wait(), timeout=step)
+                    except asyncio.TimeoutError:
+                        if is_disconnected is not None and await is_disconnected():
+                            return []
                 if self.signal.stopped:
                     return []
             finally:

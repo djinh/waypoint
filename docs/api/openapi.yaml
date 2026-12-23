@@ -32,6 +32,8 @@ security:
 
 tags:
   - name: items
+  - name: recurrences
+    description: Schedules that give their owner an ordinary item each time.
   - name: tracks
   - name: views
     description: Read models for pages. Every flag and edge a page needs is in them.
@@ -214,6 +216,7 @@ paths:
               schema: { $ref: "#/components/schemas/RecurrenceList" }
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [recurrences]
       summary: Create a recurrence.
@@ -251,6 +254,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Recurrence" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
     patch:
       tags: [recurrences]
@@ -528,10 +532,10 @@ paths:
       summary: Change a client's label or deliverer, or retire it.
       description: |
         Retiring is refused (`invalid`, field `retired`) while the client owns open items (hand
-        them to another owner or close them first), and for the coordinator (the configured one,
-        or the last coordinator when none is configured). A retired client's token stops working
-        and its deliverer registration ends: its waiting messages go to the coordinator if a
-        deliverer reaches it, and are withdrawn otherwise.
+        them to another owner or close them first), for a deliverer that still has recipients, and
+        for the coordinator (the configured one, or the last coordinator when none is configured).
+        A retired client's token stops working and its deliverer registration ends: its waiting
+        messages go to the coordinator if a deliverer reaches it, and are withdrawn otherwise.
       requestBody:
         required: true
         content:
@@ -601,7 +605,9 @@ paths:
       summary: What needs attention, for monitoring and the coordinator's checks.
       responses:
         "200":
-          description: The status. `ok` is false when any list is not empty or the scheduler is behind.
+          description: |
+            The status. `ok` is false when a deliverer is silent, any other list is not empty, the
+            scheduler is behind, or there is no live coordinator.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Status" }

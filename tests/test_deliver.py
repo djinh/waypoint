@@ -163,6 +163,66 @@ def test_backs_off_while_waypoint_is_down():
     assert client.acks == [("D-1", {"result": "delivered"})]
 
 
+def test_backing_off_never_waits_more_than_a_minute():
+    client, clock, adapter, d = setup(DELIVERED)
+    client.batches = [Unavailable() for _ in range(9)]
+    sleeps = []
+    d.run(stop=lambda: len(sleeps) >= 9, sleep=sleeps.append)
+    assert sleeps == [1, 2, 4, 8, 16, 32, 60, 60, 60]
+
+
+def test_messages_already_here_go_out_while_waypoint_is_down():
+    client, clock, adapter, d = setup(RETRY, DELIVERED)
+    client.batches = [[msg()], Unavailable()]
+    rounds = iter(range(10))
+
+    def sleep(s):
+        clock.t += s
+
+    round_(d)
+    clock.t += 5
+    d.run(stop=lambda: next(rounds) >= 1, sleep=sleep)
+    assert adapter.seen == ["D-1", "D-1"] and client.acks == [("D-1", {"result": "delivered"})]
+
+
+def test_a_refused_fetch_is_logged_and_tried_again_after_a_minute(caplog):
+    client, clock, adapter, d = setup(DELIVERED)
+    client.batches = [ApiFailure(401, "unauthorized", "no such token"), [msg()]]
+    sleeps = []
+    rounds = iter(range(10))
+    d.run(stop=lambda: next(rounds) >= 2, sleep=sleeps.append)
+    assert sleeps == [60] and "Waypoint refused the fetch: unauthorized" in caplog.text
+    assert client.acks == [("D-1", {"result": "delivered"})]
+
+
+@pytest.mark.parametrize("code, logged", [("not_found", False), ("forbidden", True)])
+def test_a_refused_confirmation_is_dropped_and_the_next_one_still_goes(caplog, code, logged):
+    """Asking again would be refused again. A message Waypoint no longer has is nothing to report."""
+    client, clock, adapter, d = setup(DELIVERED)
+    real = client.request
+
+    def request(method, path, body=None, query=None, timeout=None):
+        if path == "/v1/deliveries/D-1/ack":
+            raise ApiFailure(404 if code == "not_found" else 403, code, "refused")
+        return real(method, path, body, query, timeout)
+
+    client.request = request
+    client.batches = [[msg(), msg("D-2")]]
+    round_(d)
+    assert client.acks == [("D-2", {"result": "delivered"})] and d.unconfirmed == {}
+    assert ("confirming D-1 refused" in caplog.text) is logged
+
+
+def test_only_the_latest_delivered_ids_are_remembered(monkeypatch):
+    monkeypatch.setattr(deliver, "REMEMBER", 2)
+    client, clock, adapter, d = setup(DELIVERED)
+    client.batches = [[msg("D-1"), msg("D-2"), msg("D-3")], [msg("D-3", attempt=2)]]
+    round_(d)
+    assert list(d.done) == ["D-2", "D-3"]  # a deliverer that runs for months doesn't grow
+    round_(d)
+    assert adapter.seen == ["D-1", "D-2", "D-3"]
+
+
 def test_short_polls_while_work_is_pending():
     waits = []
 
@@ -287,6 +347,8 @@ def test_example_config_loads(tmp_path, monkeypatch):
     ('[recipient.a]\nadapter = "carrier-pigeon"\n', "adapter must be"),
     ('[recipient.a]\nadapter = "tmux"\n', "missing target"),
     ('[recipient.a]\nadapter = "push"\nurl = "file:///etc/passwd"\n', "url must be http(s)"),
+    ('[recipient.a]\nadapter = "push"\nurl = "https://push.example.org/t"\npriority = 5\n', "priority must be text"),
+    ('[recipient]\na = "tmux"\n', "a [recipient.a] table"),
 ])
 def test_bad_configs(tmp_path, body, err):
     tok = tmp_path / "token"
@@ -302,6 +364,20 @@ def test_main_reports_config_errors(tmp_path, capsys):
     cfg.write_text("[waypoint]\n")
     assert deliver.main(["--config", str(cfg)]) == 2
     assert "token_file is required" in capsys.readouterr().err
+
+
+def test_main_delivers_for_the_configured_recipients(tmp_path, monkeypatch):
+    tok = tmp_path / "token"
+    tok.write_text("t0ken\n")
+    tok.chmod(0o600)
+    cfg = tmp_path / "d.toml"
+    cfg.write_text(f'[waypoint]\nurl = "http://127.0.0.1:9"\ntoken_file = "{tok}"\n'
+                   '[recipient.agent-a]\nadapter = "tmux"\ntarget = "main"\n')
+    ran = []
+    monkeypatch.setattr(Deliverer, "run", lambda self: ran.append(self))
+    assert deliver.main(["--config", str(cfg)]) == 0
+    [d] = ran
+    assert d.client.base == "http://127.0.0.1:9" and list(d.adapters) == ["agent-a"]
 
 
 def test_a_busy_recipient_is_waited_for_hours_not_minutes():
