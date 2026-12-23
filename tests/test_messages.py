@@ -88,6 +88,8 @@ def test_mcp_tool(server, tokens, tracks, store, clock):
     assert "undeliverable (pending) · Could not deliver D-2" in lines[1] and "outage (delivered)" in lines[2]
     err, text = call(build(WaypointClient(server.base, tokens["bob"], timeout=10), "bob"), "wp_messages")
     assert text == "No messages for bob."
+    err, text = call(coord, "wp_messages", since="2026-03-10T09:31:00Z")
+    assert not err and "undeliverable (pending)" in text and "outage" not in text
 
 
 def test_wp_messages(server, tokens, store, clock, tmp_path, monkeypatch):
@@ -107,6 +109,8 @@ def test_wp_messages(server, tokens, store, clock, tmp_path, monkeypatch):
     text = run("messages", "--limit", "5")
     assert text.splitlines()[0].startswith("D-3 ") and "outage (delivered)" in text
     assert json.loads(run("--json", "messages"))["messages"][0]["kind"] == "undeliverable"
+    text = run("messages", "--since", "2026-03-10T09:31:00Z")
+    assert len(text.splitlines()) == 1 and "undeliverable (pending)" in text
 
 
 def test_message_text_stays_on_one_line(server, tokens, store, clock):

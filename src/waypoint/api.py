@@ -22,7 +22,7 @@ from starlette.routing import Match, Route
 from . import __version__, monitor, schema, views
 from .deliveries import Deliveries
 from .recurrences import Recurrences
-from .events import MAX_STREAMS, Broadcaster
+from .events import MAX_STREAMS, MAX_STREAMS_PER_CLIENT, Broadcaster
 from .errors import ApiError
 from .store import CLOSED, OPEN, Client, Store
 from .timeutil import fmt, parse_ts
@@ -137,6 +137,14 @@ def _need(caller: Client, roles) -> None:
         raise ApiError("forbidden", "this client may not do this")
 
 
+def _get_only(path: str, endpoint) -> Route:
+    """A GET route that refuses HEAD, which Starlette adds to every GET: for answers that hold the
+    request open or hand something out, a HEAD would do so for a body nobody gets."""
+    route = Route(path, endpoint, methods=["GET"])
+    route.methods.discard("HEAD")
+    return route
+
+
 def create_app(store: Store, scheduler=None) -> "ErrorGuard":
     """The app; with a scheduler, its loop runs for the app's lifetime."""
     deliveries = Deliveries.of(store)
@@ -247,7 +255,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         q = _query(request, {"wait", "limit"})
         wait = _int(q, "wait", 60, 0, 60)
         limit = _int(q, "limit", 50, 1, 100)
-        got = await deliveries.long_poll(caller, wait, limit, call)
+        got = await deliveries.long_poll(caller, wait, limit, call, request.is_disconnected)
         return JSONResponse({"deliveries": got, "lease_seconds": store.settings.lease_seconds})
 
     async def list_recurrences(request: Request):
@@ -330,14 +338,35 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         return PlainTextResponse(await call(monitor.metrics, store), media_type="text/plain; version=0.0.4")
 
     async def events(request: Request):
-        _need(caller_of(request), READERS)
+        caller = caller_of(request)
+        _need(caller, READERS)
         _query(request, set())
         if broadcaster.streams() >= MAX_STREAMS:
             raise ApiError("unavailable", "too many event streams open; try again later")
+        if broadcaster.streams(caller.name) >= MAX_STREAMS_PER_CLIENT:
+            raise ApiError("unavailable", f"this client has {MAX_STREAMS_PER_CLIENT} event streams open already")
         last = request.headers.get("last-event-id")
         last_id = last[:64] if last else None
-        return StreamingResponse(broadcaster.stream(last_id, request.is_disconnected), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        token = request.headers.get("authorization", "").partition(" ")[2].strip()
+        # subscribe now, not when the body starts, so streams opened together all count at once
+        subscription = broadcaster.subscribe(last_id, caller.name)
+
+        async def still_allowed() -> bool:
+            # the same token still names the same live client (not retired, not rotated); a busy
+            # database is no answer, so the stream goes on and asks again at the next heartbeat
+            try:
+                now = await call(store.authenticate, token)
+            except sqlite3.OperationalError as exc:
+                if db_busy(exc):
+                    return True
+                raise
+            return now is not None and (now.name, now.role) == (caller.name, caller.role)
+
+        return _EventStream(broadcaster.stream(last_id, request.is_disconnected, still_allowed, caller.name,
+                                               subscription),
+                            on_close=lambda: broadcaster.unsubscribe(subscription[0]),
+                            media_type="text/event-stream",
+                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     routes = [
         Route("/v1/health", health, methods=["GET"]),
@@ -356,9 +385,9 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         Route("/v1/recurrences/{id}", get_recurrence, methods=["GET"]),
         Route("/v1/recurrences/{id}", patch_recurrence, methods=["PATCH"]),
         Route("/v1/recurrences/{id}/checkin", checkin_recurrence, methods=["POST"]),
-        Route("/v1/deliveries", get_deliveries, methods=["GET"]),
+        _get_only("/v1/deliveries", get_deliveries),
         Route("/v1/deliveries/{id}/ack", ack_delivery, methods=["POST"]),
-        Route("/v1/events", events, methods=["GET"]),
+        _get_only("/v1/events", events),
         Route("/v1/status", get_status, methods=["GET"]),
         Route("/metrics", get_metrics, methods=["GET"]),
         Route("/v1/clients", list_clients, methods=["GET"]),
@@ -472,6 +501,21 @@ def db_busy(exc: sqlite3.OperationalError) -> bool:
     table, a syntax error) is a bug."""
     text = str(exc).lower()
     return "locked" in text or "busy" in text or "disk i/o" in text
+
+
+class _EventStream(StreamingResponse):
+    """A streaming response that always lets its subscription go, also when the body never starts
+    (the client went away before it), so a subscription made in the handler can't leak."""
+
+    def __init__(self, content, on_close, **kw):
+        super().__init__(content, **kw)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 class TokenGuard:
