@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import threading
 import time
 
@@ -309,6 +311,110 @@ def test_waiting_long_polls_hold_no_threads(server, routed):
     for t in threads:
         t.join(timeout=10)
     assert results == [200] * 40
+
+
+def test_a_waiting_long_poll_ends_when_the_daemon_stops(dl):
+    async def run(fn, *args):
+        return fn(*args)
+
+    async def go():
+        task = asyncio.create_task(dl.long_poll(HOST1, 30, 50, run))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        dl.stop()
+        assert await asyncio.wait_for(task, 2) == []
+
+    asyncio.run(go())
+
+
+def test_a_long_poll_after_the_stop_does_not_wait(dl):
+    async def run(fn, *args):
+        return fn(*args)
+
+    dl.stop()
+    assert asyncio.run(asyncio.wait_for(dl.long_poll(HOST1, 30, 50, run), 2)) == []
+
+
+def test_a_ready_delivery_still_goes_out_after_the_stop(store, dl, sched, mk):
+    async def run(fn, *args):
+        return fn(*args)
+
+    wake(mk)
+    sched.run_pass()
+    dl.stop()
+    (d,) = asyncio.run(asyncio.wait_for(dl.long_poll(HOST1, 30, 50, run), 2))
+    assert d["kind"] == "wake"
+
+
+def test_stopping_the_server_answers_open_long_polls(store, dl, routed):
+    import json
+    import socket
+    import urllib.error
+    import urllib.request
+
+    import uvicorn
+
+    from waypoint.api import create_app
+    from waypoint.server import daemon_server
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = daemon_server(uvicorn.Config(create_app(store), log_level="warning", lifespan="off",
+                                       timeout_graceful_shutdown=5), on_stop=dl.stop)
+    records = []
+
+    class Collect(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = Collect()
+    uv_log = logging.getLogger("uvicorn.error")
+    uv_log.addHandler(handler)
+    thread = threading.Thread(target=srv.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not srv.started:
+            if time.monotonic() > deadline:
+                raise RuntimeError("test server did not start")
+            time.sleep(0.01)
+        result = []
+
+        def poll():
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/deliveries?wait=60",
+                                         headers={"Authorization": f"Bearer {routed['host-1']}"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    result.append((resp.status, json.loads(resp.read())))
+            except urllib.error.HTTPError as e:
+                result.append((e.code, e.read().decode(errors="replace")))
+
+        client = threading.Thread(target=poll, daemon=True)
+        client.start()
+        deadline = time.monotonic() + 5
+        while not dl.signal._waiters:
+            if time.monotonic() > deadline:
+                raise RuntimeError("long-poll did not start waiting")
+            time.sleep(0.01)
+        t0 = time.monotonic()
+        srv.should_exit = True
+        client.join(timeout=10)
+        thread.join(timeout=10)
+        took = time.monotonic() - t0
+        assert len(result) == 1
+        status, out = result[0]
+        assert status == 200 and out["deliveries"] == []
+        assert took < 3
+        messages = [r.getMessage() for r in records]
+        assert not any("Exception in ASGI application" in m or "timeout graceful shutdown exceeded" in m
+                       for m in messages)
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=10)
+        uv_log.removeHandler(handler)
+        sock.close()
 
 
 @pytest.mark.parametrize("by", ["coordinator", "alice"])
