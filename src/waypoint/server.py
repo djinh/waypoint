@@ -28,14 +28,29 @@ from .errors import ApiError
 from .store import ALL_ROLES, Store
 
 
+TOKEN_ROOM = 128  # bytes set aside for the token before it exists (tokens are 43 characters)
+
+
 def issue_token(path: str, make_token) -> None:
     """Create the token file (mode 0600 from the start, never over an existing file) *before*
     ``make_token()`` changes the database, so a file that can't be written never costs a client
-    its working token. On any failure the new file is removed."""
+    its working token. The room for the token is written and synced to disk first (a full disk
+    fails here, before anything changed), then the token overwrites it in place. On any failure
+    the new file is removed."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(make_token() + "\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"\n" * TOKEN_ROOM)
+            f.flush()
+            os.fsync(f.fileno())
+            token = (make_token() + "\n").encode("ascii")
+            if len(token) > TOKEN_ROOM:
+                raise ValueError("the token is longer than the room set aside for it")
+            f.seek(0)
+            f.write(token)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
     except BaseException:
         os.unlink(path)
         raise
