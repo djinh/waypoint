@@ -384,3 +384,112 @@ def test_impossible_dates_are_the_requests_fault(store, mk, field, body):
     with pytest.raises(ApiError) as e:
         mk("agent-a", "Bad date", **body)
     assert e.value.code == "invalid" and e.value.field == field
+
+
+# ---------------------------------------------------------------- clients
+def test_add_client_refuses_an_unknown_role(store):
+    with pytest.raises(ApiError) as e:
+        store.add_client("agent-z", "admin")
+    assert e.value.code == "invalid" and e.value.field == "role"
+    assert store.client("agent-z") is None
+
+
+def test_a_token_is_rotated_only_for_a_live_client(store, tokens):
+    new = store.rotate_token("agent-a")
+    assert store.authenticate(tokens["agent-a"]) is None and store.authenticate(new).name == "agent-a"
+    store.retire_client("agent-b")
+    for name in ("agent-b", "nobody"):
+        with pytest.raises(ApiError) as e:
+            store.rotate_token(name)
+        assert e.value.code == "not_found"
+    assert store.authenticate(tokens["agent-b"]) is None
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_no_token_is_nobody(store, tokens, token):
+    store.retire_client("agent-c")  # a retired client has no token hash either
+    assert store.authenticate(token) is None
+
+
+def test_a_secret_in_a_new_label_is_refused(store, tokens, who):
+    with pytest.raises(ApiError) as e:
+        store.change_client(who("alice"), "agent-a", {"label": "ghp_" + "a" * 36})
+    assert e.value.code == "content" and e.value.field == "label"
+    assert store.client("agent-a").label == "Agent-A"
+
+
+# ---------------------------------------------------------------- changing an item's fields
+def test_moving_an_item_to_another_track(store, mk, who):
+    it = mk("agent-a", "Work")
+    assert store.patch_item(who("agent-a"), it["id"], {"track": "infra"})["track"] == "infra"
+    with pytest.raises(ApiError) as e:
+        store.patch_item(who("agent-a"), it["id"], {"track": "nowhere"})
+    assert e.value.field == "track" and store.get_item(it["id"])["track"] == "infra"
+
+
+def test_changing_the_kind_keeps_the_question_rules(store, mk, who):
+    it = mk("agent-a", "Work")
+    assert store.patch_item(who("agent-a"), it["id"], {"kind": "event"})["kind"] == "event"
+    with pytest.raises(ApiError) as e:  # a decision needs a question
+        store.patch_item(who("agent-a"), it["id"], {"kind": "decision"})
+    assert e.value.field == "question" and store.get_item(it["id"])["kind"] == "event"
+    asked = store.patch_item(who("agent-a"), it["id"], {"kind": "decision", "question": {"text": "Which?"}})
+    assert asked["kind"] == "decision" and asked["question"]["text"] == "Which?"
+    with pytest.raises(ApiError) as e:  # the question it has doesn't fit a task
+        store.patch_item(who("agent-a"), it["id"], {"kind": "task"})
+    assert e.value.field == "question"
+    back = store.patch_item(who("agent-a"), it["id"], {"kind": "task", "question": None})
+    assert back["kind"] == "task" and back["question"] is None
+
+
+def test_when_is_changed_and_cleared(store, mk, who):
+    it = mk("agent-a", "Release", when={"start": "2026-03-12", "precision": "day"})
+    moved = store.patch_item(who("agent-a"), it["id"], {"when": {"start": "2026-03-13", "end": "2026-03-14",
+                                                                 "precision": "day"}})
+    assert moved["when"] == {"start": "2026-03-13", "end": "2026-03-14", "precision": "day"}
+    assert store.patch_item(who("agent-a"), it["id"], {"when": None})["when"] is None
+
+
+def test_running_again_renews_the_lease_but_not_the_start(store, mk, who):
+    it = mk("agent-a", "Work", state="running")
+    store.clock.advance(hours=1)
+    again = store.patch_item(who("agent-a"), it["id"], {"state": "running"})
+    assert again["state_since"] == it["state_since"] == "2026-03-10T09:30:00Z"
+    assert again["running_until"] == "2026-03-10T12:30:00Z"
+
+
+# ---------------------------------------------------------------- conditions and questions
+def test_at_most_20_conditions_also_when_added_later(store, mk, who):
+    def times(first, last):
+        return [{"time": f"2026-04-{day:02d}T10:00:00Z"} for day in range(first, last + 1)]
+
+    it = mk("agent-a", "Work", waits_on=times(1, 19))
+    full = store.patch_item(who("agent-a"), it["id"], {"add_waits_on": times(19, 20)})  # one is there already
+    assert len(full["waits_on"]) == 20
+    with pytest.raises(ApiError) as e:
+        store.patch_item(who("agent-a"), it["id"], {"add_waits_on": times(21, 21)})
+    assert e.value.code == "invalid" and e.value.field == "waits_on"
+    assert store.get_item(it["id"]) == full
+
+
+def test_a_diamond_is_not_a_loop_but_closing_it_is(store, mk, who):
+    top = mk("agent-a", "Top")
+    left = mk("agent-a", "Left", waits_on=[{"item": top["id"]}])
+    right = mk("agent-a", "Right", waits_on=[{"item": top["id"]}])
+    end = mk("agent-a", "End", waits_on=[{"item": left["id"]}, {"item": right["id"]}])
+    assert end["state"] == "waiting"
+    with pytest.raises(ApiError) as e:
+        store.patch_item(who("agent-a"), top["id"], {"waits_on": [{"item": end["id"]}]})
+    assert e.value.code == "loop"
+    assert e.value.cycle[0] == e.value.cycle[-1] == top["id"]
+
+
+def test_the_same_title_with_another_question_is_a_new_question(store, mk, who):
+    it = mk("agent-a", "Work")
+    ask = {"human": "alice", "title": "Choose", "question": {"text": "Red or blue?"}}
+    first, _, created = store.ask(who("agent-a"), it["id"], ask)
+    again, _, repeated = store.ask(who("agent-a"), it["id"], ask)
+    other, item, new = store.ask(who("agent-a"), it["id"], {**ask, "question": {"text": "Now or later?"}})
+    assert (created, repeated, new) == (True, False, True)
+    assert again["id"] == first["id"] != other["id"]
+    assert [w["item"] for w in item["waits_on"]] == [first["id"], other["id"]]
