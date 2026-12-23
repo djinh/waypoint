@@ -296,7 +296,6 @@ def test_a_rotated_token_file_holds_just_the_token(run, tmp_path):
 def test_a_failure_after_the_token_changed_keeps_the_file(tmp_path, monkeypatch):
     """Once Waypoint has issued the new token, the file is its only copy: never removed."""
     import errno
-    import os
 
     from waypoint import server as srv_mod
     calls = []
