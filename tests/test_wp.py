@@ -312,3 +312,23 @@ def test_a_failure_after_the_token_changed_keeps_the_file(tmp_path, monkeypatch)
         srv_mod.issue_token(str(target), lambda: "T" * 43)
     monkeypatch.undo()
     assert target.read_text() == "T" * 43 + "\n"
+
+
+
+def test_wp_says_so_when_the_token_changed_but_the_file_failed(run, tmp_path, monkeypatch):
+    import errno
+
+    from waypoint import server as srv_mod
+    calls = []
+
+    def second_fails(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(srv_mod.os, "fsync", second_fails)
+    target = tmp_path / "new.token"
+    code, _, err = run("coordinator", "client", "rotate", "agent-a", "--token-file", str(target))
+    monkeypatch.undo()
+    assert code == 2 and "the token was changed" in err and "only copy" in err
+    assert target.exists()

@@ -28,6 +28,14 @@ from .errors import ApiError
 from .store import ALL_ROLES, Store
 
 
+INCOMPLETE = ("the token was changed, but writing the file failed at the end; check the file before you "
+              "remove it: it may be the only copy of the new token")
+
+
+class TokenFileIncomplete(OSError):
+    """The token was changed, but writing its file failed at the end: the file is the only copy."""
+
+
 TOKEN_ROOM = 128  # bytes set aside for the token before it exists (tokens are 43 characters)
 
 
@@ -54,9 +62,12 @@ def issue_token(path: str, make_token) -> None:
             f.truncate()
             f.flush()
             os.fsync(f.fileno())
-    except BaseException:
+    except BaseException as exc:
         if not issued:
             os.unlink(path)
+            raise
+        if isinstance(exc, OSError):
+            raise TokenFileIncomplete(exc.errno, exc.strerror) from None
         raise
 
 
@@ -280,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         issue_token(args.token_file, make)
     except FileExistsError:
         print("waypointd: the token file exists already; remove it or name another", file=sys.stderr)
+        return 1
+    except TokenFileIncomplete as e:
+        print(f"waypointd: {INCOMPLETE} ({e.strerror})", file=sys.stderr)
         return 1
     except OSError as e:
         print(f"waypointd: cannot write the token file: {e.strerror}", file=sys.stderr)

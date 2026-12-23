@@ -32,7 +32,7 @@ from .client import ApiFailure, Unavailable, WaypointClient, read_token
 from .present import (InputError, answer_line, client_name, flat, item_id, line, local, message_line,
                       recurrence_id, recurrence_line, to_condition, to_schedule, to_ts, to_when)
 from .schema import limits
-from .server import issue_token
+from .server import INCOMPLETE, TokenFileIncomplete, issue_token
 
 DEFAULT_URL = "http://127.0.0.1:7130"
 
@@ -439,6 +439,8 @@ def run_client(args, api, show, err) -> int:
             issue_token(args.new_token_file, make_token)
         except FileExistsError:
             raise Usage("the token file exists already; remove it or name another") from None
+        except TokenFileIncomplete:
+            raise Usage(INCOMPLETE) from None
         except OSError:
             raise Usage("cannot write the token file") from None
         # the client record is data (--json prints it on stdout); in text mode the status line goes to
