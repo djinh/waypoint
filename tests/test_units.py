@@ -52,3 +52,13 @@ def test_state_directory_stays_private(name):
     svc = unit(name)["Service"]
     assert svc["StateDirectory"] == "waypoint" and svc["StateDirectoryMode"] == "0700"
 
+
+
+def test_fmt_pads_the_year_to_four_digits():
+    from datetime import datetime, timezone
+
+    from waypoint.timeutil import fmt, parse_ts
+    for year in (1, 999, 1000, 2026, 9999):
+        dt = datetime(year, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
+        assert fmt(dt) == f"{year:04d}-03-04T05:06:07Z"
+        assert parse_ts(fmt(dt)) == dt

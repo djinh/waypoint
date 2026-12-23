@@ -68,7 +68,8 @@ def to_ts(value: str) -> str:
         raise InputError(f"not a time: {value!r} (use e.g. 2026-03-10T14:00 or 2026-03-10T14:00:00Z)") from None
     if dt.tzinfo is None:
         dt = dt.astimezone()  # local zone
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    u = dt.astimezone(timezone.utc)
+    return f"{u.year:04d}-{u.month:02d}-{u.day:02d}T{u.hour:02d}:{u.minute:02d}:{u.second:02d}Z"
 
 
 def to_condition(value: str) -> dict:

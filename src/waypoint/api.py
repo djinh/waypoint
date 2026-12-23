@@ -15,7 +15,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import JSONResponse as StarletteJSONResponse
+from starlette.responses import PlainTextResponse, StreamingResponse
 from starlette.routing import Match, Route
 
 from . import __version__, monitor, schema, views
@@ -24,7 +25,7 @@ from .recurrences import Recurrences
 from .events import MAX_STREAMS, Broadcaster
 from .errors import ApiError
 from .store import CLOSED, OPEN, Client, Store
-from .timeutil import parse_ts
+from .timeutil import fmt, parse_ts
 
 log = logging.getLogger("waypoint.api")
 
@@ -49,9 +50,44 @@ async def _body(request: Request) -> dict:
         body = json.loads(data or b"null")
     except (ValueError, UnicodeDecodeError):
         raise ApiError("invalid", "body: not JSON") from None
+    except RecursionError:
+        raise ApiError("invalid", "body: nested too deeply") from None
     if not isinstance(body, dict):
         raise ApiError("invalid", "body: must be a JSON object")
+    if not _valid_text(body):
+        raise ApiError("invalid", "body: text must be valid Unicode (it holds half of a surrogate pair)")
     return body
+
+
+def _valid_text(value) -> bool:
+    """False if any string in value (keys included) holds an unpaired surrogate, which JSON's \\u
+    escapes allow but UTF-8 can't encode: stored, it would break every answer that includes it."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, str):
+            try:
+                v.encode("utf-8")
+            except UnicodeEncodeError:
+                return False
+        elif isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+    return True
+
+
+class JSONResponse(StarletteJSONResponse):
+    """Starlette's, but a value that can't be encoded as UTF-8 (an unpaired surrogate stored before it
+    was refused) is sent as a JSON escape instead of failing the whole answer."""
+
+    def render(self, content) -> bytes:
+        try:
+            return super().render(content)
+        except UnicodeEncodeError:
+            return json.dumps(content, ensure_ascii=True, allow_nan=False, indent=None,
+                              separators=(",", ":")).encode("ascii")
 
 
 def _query(request: Request, allowed: set[str]) -> dict[str, str]:
@@ -122,7 +158,8 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         _need(caller_of(request), READERS)
         q = _query(request, {"owner", "track", "state", "waiting_on", "waits_on_human", "late", "at_risk",
                              "changed_since", "limit"})
-        states = q.get("state", "next,running,waiting")
+        # with changed_since and no state, every state: a page that syncs by time sees items that closed
+        states = q.get("state", "all" if "changed_since" in q else "next,running,waiting")
         if states == "all":
             state_list = None
         else:
@@ -139,7 +176,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
             store.list_items, owner=q.get("owner"), track=q.get("track"), states=state_list,
             waiting_on=q.get("waiting_on"), waits_on_human=_bool(q, "waits_on_human"),
             late=_bool(q, "late"), at_risk=_bool(q, "at_risk"),
-            changed_since=since.strftime("%Y-%m-%dT%H:%M:%SZ") if since else None,
+            changed_since=fmt(since),
             limit=_int(q, "limit", 500, 1, 2000))
         return JSONResponse({"items": items, "truncated": truncated})
 
