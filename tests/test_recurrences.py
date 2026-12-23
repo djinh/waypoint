@@ -190,3 +190,57 @@ def test_the_owner_hands_it_to_another_agent_but_not_to_a_person(rec, who):
 def test_the_coordinators_recurring_message_points_to_wp_messages():
     from waypoint.adapters import ref_line
     assert ref_line({"kind": "recurring", "item": None}).endswith("read it with wp_messages")
+
+
+# ---------------------------------------------------------------- changing each setting
+def test_every_setting_can_be_changed(rec, who):
+    r = rec.create(who("agent-a"), body())
+    new = {"track": "infra", "title": "Evening review", "label": "evening", "note": "the open changes",
+           "links": [{"url": "https://git.example.org/acme/app", "label": None}],
+           "overdue": [{"after": "2h", "action": "nudge", "to": None}],
+           "window": "3h", "overlap": "allow", "catch_up": "none", "checkin": True, "checkin_by": "agent-c"}
+    changed = rec.patch(who("agent-a"), r["id"], new)
+    assert {k: changed[k] for k in new} == new
+    assert changed["version"] == 2 and changed["next_at"] == r["next_at"]  # the schedule is as it was
+    assert rec.get(r["id"]) == changed
+    cleared = rec.patch(who("agent-a"), r["id"], {"label": None, "note": None, "checkin": False, "checkin_by": None})
+    assert (cleared["label"], cleared["note"], cleared["checkin"], cleared["checkin_by"]) == (None, None, False, None)
+
+
+@pytest.mark.parametrize("change, code, field", [
+    ({"track": "nowhere"}, "invalid", "track"),
+    ({"checkin_by": "nobody"}, "invalid", "checkin_by"),
+    ({"checkin_by": "host-1"}, "invalid", "checkin_by"),
+    ({"schedule": {"every": "1m"}}, "invalid", "schedule.every"),
+    ({"note": "token ghp_" + "a" * 36}, "content", "note"),
+])
+def test_a_refused_change_leaves_it_as_it_was(rec, who, change, code, field):
+    r = rec.create(who("agent-a"), body())
+    with pytest.raises(ApiError) as e:
+        rec.patch(who("agent-a"), r["id"], {"title": "Changed", **change})
+    assert e.value.code == code and e.value.field == field
+    assert rec.get(r["id"]) == r
+
+
+def test_only_the_version_given_changes_nothing(rec, who):
+    r = rec.create(who("agent-a"), body())
+    assert rec.patch(who("agent-a"), r["id"], {"if_version": 1}) == r
+    assert [h["event"] for h in rec.get(r["id"], history=True)["history"]] == ["created"]
+
+
+@pytest.mark.parametrize("name", ["pages", "host-1"])
+def test_readers_and_deliverers_change_nothing(rec, who, name):
+    r = rec.create(who("agent-a"), body())
+    with pytest.raises(ApiError) as e:
+        rec.patch(who(name), r["id"], {"state": "stopped"})
+    assert e.value.code == "forbidden" and rec.get(r["id"]) == r
+
+
+def test_list_filters(rec, server, tokens, who):
+    rec.create(who("agent-a"), body())
+    rec.create(who("agent-b"), body(track="infra"))
+    rec.create(who("agent-a"), body(track="infra"))
+    for query, expected in (("owner=agent-a", {"R-1", "R-3"}), ("track=infra", {"R-2", "R-3"}),
+                            ("owner=agent-a&track=infra", {"R-3"}), ("track=infra&state=paused", set())):
+        status, out, _ = server("GET", f"/v1/recurrences?{query}", tokens["pages"])
+        assert status == 200 and {r["id"] for r in out["recurrences"]} == expected, query
