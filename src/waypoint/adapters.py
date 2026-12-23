@@ -77,7 +77,8 @@ _PROMPT = re.compile(r"^\s*[❯>]")
 # interrupt" in the brackets. A task list may sit between it and the box. Only Claude Code's own status
 # glyphs count (seen live: · ✢ ✳ ✶ ✻ ✽ *), so ordinary output such as "- Retrying the upload… (10s,
 # then 20s)" or "press esc to interrupt" on an idle screen isn't taken for a running turn.
-_BUSY = re.compile(r"^\s*[·✢✳✶✻✽*]\s+\S[^…\n]{0,80}?…\s*\((?:(?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|esc to interrupt)")
+_BUSY = re.compile(r"^\s*[·✢✳✶✻✽*]\s+\S[^…\n]{0,80}?…\s*\("
+                   r"(?:(?:\d+h\s*)?(?:\d+m\s*)?\d+s(?=\s*(?:·|\)))|esc to interrupt)")
 BUSY_LOOK_BACK = 12  # non-empty lines above the box searched for the status line
 # A line submitted while a turn runs leaves the box and waits above it, marked "⎿  Queued · …"
 _QUEUED = re.compile(r"^\s*⎿\s+Queued\b")

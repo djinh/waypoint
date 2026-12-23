@@ -1752,6 +1752,7 @@ def test_a_status_line_above_a_task_list_is_busy():
 
 
 @pytest.mark.parametrize("line", ["- Retrying the upload… (10s, then 20s)", "Press esc to interrupt a turn.",
+                                  "* Retrying the upload… (10s, then 20s)", "· Waiting… (5s or so)",
                                   "● Waiting… (5s at most)", "  Building… (3m 2s)"])
 def test_ordinary_output_on_an_idle_screen_is_not_a_running_turn(line):
     screen = "\n".join([line, "", "✻ Worked for 51s", "", RULE, "❯ ", RULE, "  Model · ctx 12%"])
