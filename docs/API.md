@@ -401,6 +401,9 @@ message when it has gone stale:
 - `unblocked`: the item went back to `waiting` (something it waits on was reopened);
 - any kind: its recipient was retired and the coordinator can't take it (see Clients).
 
+A deliverer that already holds a message when it is withdrawn (its recipient was busy) notices that it
+isn't handed out again, after about two leases (a few minutes), and drops it without typing it.
+
 A message (`Delivery`):
 
 | Field | Meaning |
