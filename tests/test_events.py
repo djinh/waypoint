@@ -183,3 +183,30 @@ def test_ids_carry_the_run(stream, store, mk):
     mk("agent-a", "A")
     run, _, seq = s.next()["id"].partition("-")
     assert run == str(store.broadcaster.run) and seq.isdigit()
+
+
+@pytest.mark.parametrize("change", ["retire", "rotate"])
+def test_a_stream_ends_when_its_client_is_retired_or_rotated(stream, store, change):
+    import time
+    store.broadcaster.heartbeat = 0.2
+    stream()
+    time.sleep(0.3)
+    assert len(store.broadcaster._subscribers) == 1
+    if change == "retire":
+        store.retire_client("pages")
+    else:
+        store.rotate_token("pages")
+    for _ in range(50):
+        if not store.broadcaster._subscribers:
+            break
+        time.sleep(0.1)
+    assert not store.broadcaster._subscribers
+
+
+def test_one_client_can_hold_only_a_few_streams(stream, store, monkeypatch):
+    import waypoint.api as api
+    monkeypatch.setattr(api, "MAX_STREAMS_PER_CLIENT", 3)
+    for _ in range(3):
+        assert stream().resp.status == 200
+    assert stream().resp.status == 503
+    assert stream("agent-a").resp.status == 200  # another client still gets one

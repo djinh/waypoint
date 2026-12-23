@@ -22,7 +22,7 @@ from starlette.routing import Match, Route
 from . import __version__, monitor, schema, views
 from .deliveries import Deliveries
 from .recurrences import Recurrences
-from .events import MAX_STREAMS, Broadcaster
+from .events import MAX_STREAMS, MAX_STREAMS_PER_CLIENT, Broadcaster
 from .errors import ApiError
 from .store import CLOSED, OPEN, Client, Store
 from .timeutil import fmt, parse_ts
@@ -329,13 +329,23 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         return PlainTextResponse(await call(monitor.metrics, store), media_type="text/plain; version=0.0.4")
 
     async def events(request: Request):
-        _need(caller_of(request), READERS)
+        caller = caller_of(request)
+        _need(caller, READERS)
         _query(request, set())
         if broadcaster.streams() >= MAX_STREAMS:
             raise ApiError("unavailable", "too many event streams open; try again later")
+        if broadcaster.streams(caller.name) >= MAX_STREAMS_PER_CLIENT:
+            raise ApiError("unavailable", f"this client has {MAX_STREAMS_PER_CLIENT} event streams open already")
         last = request.headers.get("last-event-id")
         last_id = last[:64] if last else None
-        return StreamingResponse(broadcaster.stream(last_id, request.is_disconnected), media_type="text/event-stream",
+        token = request.headers.get("authorization", "").partition(" ")[2].strip()
+
+        async def still_allowed() -> bool:
+            # the same token still names the same live client (not retired, not rotated)
+            return await call(store.authenticate, token) == caller
+
+        return StreamingResponse(broadcaster.stream(last_id, request.is_disconnected, still_allowed, caller.name),
+                                 media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     routes = [
