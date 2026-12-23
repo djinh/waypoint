@@ -74,8 +74,10 @@ _PROMPT = re.compile(r"^\s*[❯>]")
 # Claude Code's status line above the input box while a turn runs: a glyph, a verb (or a few words)
 # with "…", then the elapsed time in brackets ("✢ Thinking… (51s · ↓ 3.2k tokens)", "✻ Compacting
 # conversation… (1m 3s · …)"). Idle it reads "✻ Worked for 14s". Older versions said "esc to
-# interrupt" there. A task list may sit between it and the box.
-_BUSY = re.compile(r"^\s*\S\s+\S[^…\n]{0,80}?…\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|esc to interrupt")
+# interrupt" in the brackets. A task list may sit between it and the box. Only Claude Code's own status
+# glyphs count (seen live: · ✢ ✳ ✶ ✻ ✽ *), so ordinary output such as "- Retrying the upload… (10s,
+# then 20s)" or "press esc to interrupt" on an idle screen isn't taken for a running turn.
+_BUSY = re.compile(r"^\s*[·✢✳✶✻✽*]\s+\S[^…\n]{0,80}?…\s*\((?:(?:\d+h\s*)?(?:\d+m\s*)?\d+s\b|esc to interrupt)")
 BUSY_LOOK_BACK = 12  # non-empty lines above the box searched for the status line
 # A line submitted while a turn runs leaves the box and waits above it, marked "⎿  Queued · …"
 _QUEUED = re.compile(r"^\s*⎿\s+Queued\b")
