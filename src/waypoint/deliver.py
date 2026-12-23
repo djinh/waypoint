@@ -54,6 +54,9 @@ class Pending:
     # it; None while it is busy or before the first try.
     blocked_since: float | None = None
     ever_busy: bool = False
+    # its last answer was PENDING: a line is typed and still being checked; never dropped then, or
+    # the line could stay in the box and block the pane
+    typing: bool = False
 
     def deadline(self) -> float:
         """When to give up: 4 hours after the first try at the latest, and 30 minutes after the
@@ -109,11 +112,16 @@ class Deliverer:
 
     def _drop_withdrawn(self, seen: set, now: float) -> None:
         """Held messages the server no longer hands out: withdrawn, so neither typed nor confirmed."""
+        for did in list(self._polls_since):
+            if did not in self.pending:  # settled meanwhile
+                del self._polls_since[did]
         for did, p in list(self.pending.items()):
             if did in seen:
                 self._polls_since.pop(did, None)
                 continue
             self._polls_since[did] = self._polls_since.get(did, 0) + 1
+            if p.typing:
+                continue  # its line is being checked: let the adapter finish with it first
             if self._polls_since[did] >= 3 and now - p.last_seen > 2 * self.lease_seconds + 30:
                 del self.pending[did]
                 self._polls_since.pop(did, None)
@@ -161,6 +169,7 @@ class Deliverer:
                 except Exception as exc:  # an adapter bug must not stop the deliverer
                     log.error("adapter failed on %s: %s", did, type(exc).__name__)
                     result = RETRY
+            p.typing = result == PENDING
             if result == PENDING:
                 # sent, not confirmed yet: the adapter looks again next time (for a bounded while)
                 p.next_try = now + RETRY_SECONDS
@@ -180,6 +189,7 @@ class Deliverer:
             body = {"result": "delivered"} if result == DELIVERED else {"result": "undeliverable",
                                                                          "detail": result.reason}
             del self.pending[did]
+            self._polls_since.pop(did, None)
             if hasattr(adapter, "settled"):
                 adapter.settled(did)  # the adapter's summary of repeated cases for this message
             self._remember(did, body["result"])

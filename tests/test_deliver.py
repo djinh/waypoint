@@ -516,3 +516,39 @@ def test_after_the_machine_slept_the_waiting_times_start_over():
     mono[0] += 61
     round_(d)
     assert client.acks[0][1]["detail"] == "no chance to deliver within 30 minutes"
+
+
+
+def test_a_withdrawn_message_whose_line_is_being_checked_is_not_dropped():
+    from waypoint.adapters import PENDING
+    clock, adapter = Clock(), Adapter(PENDING)
+    client = RehandingClient(clock)
+    d = Deliverer(client, {"agent-a": adapter}, clock=clock, track_withdrawn=True)
+    client.batches = [[msg()]]
+    round_(d)
+    client.withdrawn.add("D-1")
+    for _ in range(20):  # 10 minutes: the line is still being checked
+        clock.t += 30
+        round_(d)
+    assert "D-1" in d.pending  # the adapter finishes with its line first
+    adapter.results = [DELIVERED]
+    clock.t += 30
+    round_(d)
+    assert "D-1" not in d.pending and client.acks == [("D-1", {"result": "delivered"})]
+    assert d._polls_since == {}
+
+
+def test_withdrawal_bookkeeping_is_dropped_with_the_message():
+    from waypoint.adapters import BUSY
+    clock, adapter = Clock(), Adapter(BUSY)
+    client = FakeClient()
+    d = Deliverer(client, {"agent-a": adapter}, clock=clock, track_withdrawn=True)
+    client.batches = [[msg()]]
+    round_(d)
+    clock.t += 30
+    round_(d)
+    assert "D-1" in d._polls_since
+    adapter.results = [DELIVERED]
+    clock.t += 30
+    round_(d)
+    assert client.acks and d._polls_since == {}
