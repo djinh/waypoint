@@ -213,6 +213,8 @@ def draw():
                      + rule + "\r\n\u276f\u00a0" + box + "\r\n" + rule + "\r\n")
     sys.stdout.flush()
 draw()
+while sys.argv[1:] and not os.path.exists(sys.argv[1]):  # a slow start: typed text waits, unread
+    time.sleep(0.05)
 while True:
     data = os.read(0, 4096).decode("utf-8", "replace")
     if not data:
@@ -231,16 +233,17 @@ while True:
 
 
 @pytest.fixture
-def real_pane(tmp_path):
+def real_pane(tmp_path, request):
     """A real tmux server on a socket file in tmp_path, with a pane that acts like Claude Code's
-    input box (FAKE_PANE)."""
+    input box (FAKE_PANE). With the parameter "slow", it reads nothing until tmp_path/"go" exists."""
     if shutil.which("tmux") is None:
         pytest.skip("tmux not installed")
     sock = str(tmp_path / "tmux.sock")
     script = tmp_path / "fake_pane.py"
     script.write_text(FAKE_PANE, encoding="utf-8")
+    slow = f" {shlex.quote(str(tmp_path / 'go'))}" if getattr(request, "param", "") == "slow" else ""
     subprocess.run(["tmux", "-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "20",
-                    f"{shlex.quote(sys.executable)} -I {shlex.quote(str(script))}"], check=True, timeout=10)
+                    f"{shlex.quote(sys.executable)} -I {shlex.quote(str(script))}{slow}"], check=True, timeout=10)
     adapter = TmuxAdapter("t", socket=sock, settle=0.3, watch=3)
     for _ in range(50):
         if "try the tests" in (adapter.capture() or ""):
@@ -1116,6 +1119,165 @@ def test_a_late_clear_that_stops_halfway_is_not_tried_again(caplog):
     adapter.tidy()
     assert adapter.deliver(DELIVERY) == RETRY
     assert [a[-1] for a in fake.sent()] == ["C-u"]
+
+
+# ---------------------------------------------------------------------- late lines that run together
+
+SECOND = dict(DELIVERY, id="D-8", text="W-9 is due")
+SECOND_LINE = "[waypoint] W-9 is due"
+BOTH = TYPED_LINE + SECOND_LINE
+
+
+def second_typed(now, shows=BOTH):
+    """After unshown(): the box still looked empty when the hold ended, D-8's line was typed, and then
+    the box showed `shows`: no Enter, reported."""
+    adapter = unshown(now)
+    adapter._run = FakeTmux([status_pane(IDLE_STATUS[0])], shows=shows)
+    got = adapter.deliver(SECOND)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
+    assert [a[-1] for a in adapter._run.sent()] == [SECOND_LINE]
+    return adapter
+
+
+def test_a_late_line_with_the_next_ones_is_cleared_and_the_pane_is_free(caplog):
+    """The first line showed more than HOLD late, together with the next message's: the box held
+    neither exactly, so nothing cleared it and the pane stayed blocked."""
+    now = [1000.0]
+    adapter = second_typed(now)
+    both = stuck_box(BOTH)
+    fake = adapter._run = FakeTmux([both, both, status_pane(IDLE_STATUS[0])])
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+    assert "the lines of D-7, D-8 showed in the box late, after they were reported; cleared" in caplog.text
+    assert "W-9" not in caplog.text and TYPED_LINE not in caplog.text
+    calls = len(fake.calls)
+    adapter.tidy()  # both forgotten: nothing more is looked at
+    assert len(fake.calls) == calls
+    assert adapter.deliver(dict(DELIVERY, id="D-9", text="W-5 is due")) == DELIVERED
+
+
+def test_late_lines_together_are_cleared_when_the_next_message_comes():
+    now = [1000.0]
+    adapter = second_typed(now)
+    both = stuck_box(BOTH)
+    fake = adapter._run = FakeTmux([both, both, status_pane(IDLE_STATUS[0])])
+    third = dict(DELIVERY, id="D-9", text="W-5 is due")
+    assert adapter.deliver(third) == RETRY  # typed next round, on a fresh look
+    assert adapter.deliver(third) == DELIVERED
+    assert [a[-1] for a in fake.sent()] == ["C-u", "[waypoint] W-5 is due", "Enter"]
+
+
+def test_wrapped_late_lines_are_cleared_one_screen_line_at_a_time():
+    now = [1000.0]
+    adapter = second_typed(now)
+    two = stuck_box("[waypoint] Reminder: W-1 (soak)\n  next line[waypoint] W-9 is due")
+    one = stuck_box("[waypoint] Reminder: W-1 (soak)")
+    fake = adapter._run = FakeTmux([two, two, one, status_pane(IDLE_STATUS[0])])
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u", "C-u"]
+
+
+def test_late_lines_that_show_one_after_the_other_are_each_cleared():
+    """Only the first shows at first (other text for the second's watch), the second after the clear."""
+    now = [1000.0]
+    adapter = second_typed(now, shows=TYPED_LINE)
+    first, second, empty = stuck_box(TYPED_LINE), stuck_box(SECOND_LINE), status_pane(IDLE_STATUS[0])
+    fake = adapter._run = FakeTmux([first, first, empty, second, second, empty])
+    adapter.tidy()
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u", "C-u"]
+
+
+def test_late_lines_together_wait_for_the_pending_check():
+    """The second line didn't show during its watch either: while it is pending, the box is its check's."""
+    now = [1000.0]
+    adapter = unshown(now)
+    adapter._run = FakeTmux([status_pane(IDLE_STATUS[0])], echo=False)
+    assert adapter.deliver(SECOND) == PENDING
+    both = stuck_box(BOTH)
+    fake = adapter._run = FakeTmux([both])
+    adapter.tidy()
+    assert adapter.deliver(SECOND) == PENDING and fake.sent() == []
+    now[0] += TmuxAdapter.GRACE
+    got = adapter.deliver(SECOND)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but it didn't show in the box"
+    fake.screens = [both, both, status_pane(IDLE_STATUS[0])]
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+
+
+def test_the_same_line_typed_twice_is_cleared_twice_over_but_no_more():
+    """Two messages can have the same line, e.g. two "ref" sentences without an item."""
+    now = [1000.0]
+    adapter = unshown(now)
+    adapter._run = FakeTmux([status_pane(IDLE_STATUS[0])], shows=TYPED_LINE * 2)
+    assert isinstance(adapter.deliver(dict(DELIVERY, id="D-8")), Undeliverable)
+    fake = adapter._run = FakeTmux([stuck_box(TYPED_LINE * 3)])
+    adapter.tidy()
+    assert fake.sent() == []  # typed twice, not three times: someone else's
+    twice = stuck_box(TYPED_LINE * 2)
+    fake.screens = [twice, twice, status_pane(IDLE_STATUS[0])]
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+
+
+@pytest.mark.parametrize("screen,mode", [
+    (stuck_box(f"{BOTH} and more"), "0"),                           # someone's text after them
+    (stuck_box(f"please {BOTH}"), "0"),                             # ...before them
+    (stuck_box(f"{TYPED_LINE} and {SECOND_LINE}"), "0"),            # ...between them
+    (stuck_box(BOTH[:-3]), "0"),                                    # not all of the second (yet)
+    (stuck_box(SECOND_LINE + TYPED_LINE), "0"),                     # not the order they were typed in
+    (stuck_box(SECOND_LINE * 2), "0"),                              # typed only once
+    (status_pane(BUSY_STATUS[0], box=f"❯ {BOTH}"), "0"),            # a turn runs
+    (stuck_box(BOTH), "1"),                                         # a mode: keys would go there
+])
+def test_only_exactly_our_late_lines_in_an_idle_pane_are_cleared(screen, mode):
+    now = [1000.0]
+    adapter = second_typed(now)
+    fake = adapter._run = FakeTmux([screen], modes=(mode,))
+    adapter.tidy()
+    assert adapter.deliver(dict(DELIVERY, id="D-9", text="W-5 is due")) in (RETRY, BUSY)
+    assert fake.sent() == []
+
+
+def test_a_line_that_showed_with_someones_text_is_cleared_once_it_is_alone():
+    now = [1000.0]
+    adapter = TmuxAdapter("main", run=FakeTmux([status_pane(IDLE_STATUS[0])], shows=f"wait {TYPED_LINE}"),
+                          clock=lambda: now[0])
+    assert isinstance(adapter.deliver(DELIVERY), Undeliverable)
+    fake = adapter._run = FakeTmux([stuck_box(f"wait {TYPED_LINE}")])
+    adapter.tidy()
+    assert fake.sent() == []
+    alone = stuck_box(TYPED_LINE)
+    fake.screens = [alone, alone, status_pane(IDLE_STATUS[0])]
+    adapter.tidy()
+    assert [a[-1] for a in fake.sent()] == ["C-u"]
+
+
+def test_late_lines_together_are_left_alone_after_the_late_window():
+    now = [1000.0]
+    adapter = second_typed(now)
+    now[0] += TmuxAdapter.LATE - TmuxAdapter.GRACE  # the first line's window is over, not the second's
+    fake = adapter._run = FakeTmux([stuck_box(BOTH)])
+    adapter.tidy()
+    assert fake.sent() == []
+
+
+@pytest.mark.parametrize("real_pane", ["slow"], indirect=True)
+def test_real_tmux_late_lines_together_are_cleared(real_pane, tmp_path):
+    adapter, _ = real_pane
+    now = [1000.0]
+    adapter._clock, adapter.watch = lambda: now[0], 0.6
+    for d in (DELIVERY, SECOND):  # typed, not read: neither shows, each is reported after its grace
+        assert adapter.deliver(d) == PENDING
+        now[0] += TmuxAdapter.GRACE
+        assert isinstance(adapter.deliver(d), Undeliverable)
+    (tmp_path / "go").touch()
+    assert BOTH in wait_for(adapter, SECOND_LINE)
+    adapter.tidy()
+    assert input_is_empty(adapter.capture())
+    adapter.watch = 3
+    assert adapter.deliver(dict(DELIVERY, id="D-9", text="W-5 is due")) == DELIVERED
 
 
 # ---------------------------------------------------------------------- a line not confirmed at once: a grace
