@@ -171,6 +171,8 @@ def build(client: WaypointClient, me: str) -> MCPServer:
                waits_on: list[str] | None = None, due: str | None = None, wake: str | None = None,
                when: str | None = None, until: str | None = None, note: Note = None,
                links: Links = None, running_until: RunningUntil = None) -> str:
+        if until and not when:
+            raise ToolError("until needs when")
         body: dict = {"title": title, "track": track, "kind": kind}
         if running_until:
             body.update(state="running", running_until=to_ts(running_until))
@@ -199,6 +201,8 @@ def build(client: WaypointClient, me: str) -> MCPServer:
                   add_waits_on: list[str] | None = None, waits_on: list[str] | None = None,
                   title: TitleOpt = None, label: Label = None, owner: str | None = None,
                   answer_at: AnswerAt = None, running_until: RunningUntilUpd = None) -> str:
+        if until and not when:
+            raise ToolError("until needs when")
         body: dict = {}
         if running_until:
             body["running_until"] = to_ts(running_until)
@@ -272,6 +276,8 @@ def build(client: WaypointClient, me: str) -> MCPServer:
                  schedule: ScheduleText = None, owner: str | None = None, label: Label = None, note: Note = None,
                  window: str | None = None, overlap: str | None = None, catch_up: str | None = None,
                  checkin: bool | None = None, checkin_by: str | None = None, state: str | None = None) -> str:
+        if not id and state is not None:
+            raise ToolError("state applies only when changing a recurrence")
         body = {k: v for k, v in (("title", title), ("track", track), ("owner", owner), ("label", label),
                                   ("note", note), ("window", window), ("overlap", overlap), ("catch_up", catch_up),
                                   ("checkin", checkin), ("checkin_by", checkin_by), ("state", state)) if v is not None}
@@ -286,7 +292,6 @@ def build(client: WaypointClient, me: str) -> MCPServer:
         if id:
             r = api("PATCH", f"/v1/recurrences/{recurrence_id(id)}", body)
         else:
-            body.pop("state", None)
             r = api("POST", "/v1/recurrences", body)
         return recurrence_line(r)
 
