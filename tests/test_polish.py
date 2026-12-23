@@ -163,3 +163,19 @@ def test_an_unknown_message_kind_is_a_bug(store, tokens):
     with pytest.raises(ValueError):
         with store.tx() as c:
             Outbox.of(store).add(c, "agent-a", "wakeup", None, "x")
+
+
+def test_a_persons_chain_lists_each_open_item_once(store, mk, who):
+    """Two ways to the same item give one entry, at the nearest depth; closed items end the chain."""
+    from waypoint.views import for_human
+
+    go = mk("alice", "Go")
+    left = mk("agent-a", "Left", waits_on=[{"item": go["id"]}])
+    right = mk("agent-b", "Right", waits_on=[{"item": go["id"]}])
+    end = mk("agent-c", "End", waits_on=[{"item": left["id"]}, {"item": right["id"]}])
+    gone = mk("agent-c", "Gone", waits_on=[{"item": go["id"]}])
+    mk("agent-c", "Behind the dropped one", waits_on=[{"item": gone["id"]}])
+    store.patch_item(who("agent-c"), gone["id"], {"state": "dropped", "note": "not needed"})
+    [entry] = for_human(store, "alice")["entries"]
+    assert entry["unblocks"] == [{"id": left["id"], "depth": 1}, {"id": right["id"], "depth": 1},
+                                 {"id": end["id"], "depth": 2}]

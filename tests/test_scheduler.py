@@ -548,3 +548,26 @@ def test_a_notice_when_someone_else_causes_it(store, sched, mk, who):
     store.patch_item(who("coordinator"), b["id"], {"add_waits_on": [{"item": a["id"]}]})  # re-plan for agent-b
     store.patch_item(who("agent-a"), a["id"], {"state": "done"})                          # unblocked for agent-b
     assert [(m["kind"], m["recipient"]) for m in messages(store)] == [("replan", "agent-b"), ("unblocked", "agent-b")]
+
+
+def test_an_item_reached_by_two_ways_is_flagged_once(store, sched, mk):
+    late = mk("agent-a", "Notes", due_at="2026-03-10T09:30:00Z", overdue=[{"after": "0m", "action": "flag"}])
+    left = mk("agent-b", "Left", waits_on=[{"item": late["id"]}])
+    right = mk("agent-c", "Right", waits_on=[{"item": late["id"]}])
+    end = mk("bob", "End", waits_on=[{"item": left["id"]}, {"item": right["id"]}])
+    sched.run_pass()
+    assert kinds(store) == [("at_risk", "agent-b", 2), ("at_risk", "agent-c", 3), ("at_risk", "bob", 4)]
+    assert end["id"] == "W-4"
+
+
+def test_an_outage_without_a_coordinator_is_logged(store, mk, tokens, tracks, outages, caplog):
+    store.retire_client("coordinator")
+    sched = Scheduler(store)
+    sched.run_pass()
+    mk("agent-a", "Remind me", wake_at="2026-03-10T10:00:00Z")
+    store.clock.advance(hours=1, minutes=5)
+    with caplog.at_level("WARNING", logger="waypoint.scheduler"):
+        report = sched.run_pass()
+    assert report.outage == ("2026-03-10T09:30:00Z", "2026-03-10T10:35:00Z")
+    assert "outage of 1 h 5 min, but no coordinator to tell" in caplog.text
+    assert kinds(store) == [("wake", "agent-a", 1)]  # the catch-up itself goes on
