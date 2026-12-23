@@ -230,7 +230,9 @@ sudo systemctl enable --now waypoint-backup.timer
 
 Every night it writes `/var/lib/waypoint/backup/waypoint-YYYYMMDD.db` (a consistent copy of the
 database) and `waypoint-YYYYMMDD.json` (clients, tracks, items and recurrences with their history). Neither holds a
-token: the database keeps only hashes and the export not even those. Let your normal backup pick up
+token: the database keeps only hashes and the export not even those. If the database is missing or
+empty, the run writes nothing, removes nothing and fails, so a lost disk shows up as a failed job instead of
+empty backups. Let your normal backup pick up
 that folder. Old days are kept until you set how many to keep, in `/etc/waypoint/waypoint.toml`:
 
 ```toml

@@ -137,6 +137,14 @@ def _need(caller: Client, roles) -> None:
         raise ApiError("forbidden", "this client may not do this")
 
 
+def _get_only(path: str, endpoint) -> Route:
+    """A GET route that refuses HEAD, which Starlette adds to every GET: for answers that hold the
+    request open or hand something out, a HEAD would do so for a body nobody gets."""
+    route = Route(path, endpoint, methods=["GET"])
+    route.methods.discard("HEAD")
+    return route
+
+
 def create_app(store: Store, scheduler=None) -> "ErrorGuard":
     """The app; with a scheduler, its loop runs for the app's lifetime."""
     deliveries = Deliveries.of(store)
@@ -247,7 +255,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         q = _query(request, {"wait", "limit"})
         wait = _int(q, "wait", 60, 0, 60)
         limit = _int(q, "limit", 50, 1, 100)
-        got = await deliveries.long_poll(caller, wait, limit, call)
+        got = await deliveries.long_poll(caller, wait, limit, call, request.is_disconnected)
         return JSONResponse({"deliveries": got, "lease_seconds": store.settings.lease_seconds})
 
     async def list_recurrences(request: Request):
@@ -266,6 +274,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
 
     async def create_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.create, caller, body), status_code=201)
@@ -277,12 +286,14 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
 
     async def patch_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.patch, caller, request.path_params["id"], body))
 
     async def checkin_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.checkin, caller, request.path_params["id"], body))
@@ -377,9 +388,9 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         Route("/v1/recurrences/{id}", get_recurrence, methods=["GET"]),
         Route("/v1/recurrences/{id}", patch_recurrence, methods=["PATCH"]),
         Route("/v1/recurrences/{id}/checkin", checkin_recurrence, methods=["POST"]),
-        Route("/v1/deliveries", get_deliveries, methods=["GET"]),
+        _get_only("/v1/deliveries", get_deliveries),
         Route("/v1/deliveries/{id}/ack", ack_delivery, methods=["POST"]),
-        Route("/v1/events", events, methods=["GET"]),
+        _get_only("/v1/events", events),
         Route("/v1/status", get_status, methods=["GET"]),
         Route("/metrics", get_metrics, methods=["GET"]),
         Route("/v1/clients", list_clients, methods=["GET"]),
@@ -444,6 +455,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
             Exception: on_error,
         },
     )
+    app.router.redirect_slashes = False  # the contract has no redirects: an unknown path is a 404
     app.state.store = store
     app.state.deliveries = deliveries
     app.state.broadcaster = broadcaster

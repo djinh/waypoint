@@ -296,6 +296,104 @@ def test_long_poll_times_out_empty(server, routed):
     assert 0.9 < time.monotonic() - t0 < 5
 
 
+async def _run(fn, *args):
+    return fn(*args)
+
+
+def test_a_poll_whose_client_went_away_takes_no_message(store, dl, sched, mk, monkeypatch):
+    monkeypatch.setattr("waypoint.deliveries.GONE_CHECK", 0.05)
+    gone = []
+
+    async def is_disconnected():
+        return bool(gone)
+
+    async def go():
+        task = asyncio.create_task(dl.long_poll(HOST1, 30, 50, _run, is_disconnected))
+        await asyncio.sleep(0.2)
+        assert not task.done()
+        gone.append(True)
+        assert await asyncio.wait_for(task, 5) == []  # noticed while waiting, without any message
+
+        wake(mk)
+        sched.run_pass()
+        assert await asyncio.wait_for(dl.long_poll(HOST1, 30, 50, _run, is_disconnected), 5) == []
+
+    asyncio.run(go())
+    (d,) = dl.fetch(HOST1)
+    assert d["attempt"] == 1  # nobody had it before
+
+
+def test_looking_for_the_client_does_not_fetch_again(dl, monkeypatch):
+    monkeypatch.setattr("waypoint.deliveries.GONE_CHECK", 0.02)
+    fetches, looks = [], []
+    fetch = dl.fetch
+    monkeypatch.setattr(dl, "fetch", lambda *a: fetches.append(1) or fetch(*a))
+
+    async def is_disconnected():
+        looks.append(1)
+        return False
+
+    assert asyncio.run(dl.long_poll(HOST1, 0.5, 50, _run, is_disconnected)) == []
+    assert len(fetches) == 2 and len(looks) > 2  # at the start and at the end of the wait
+
+
+def test_a_closed_connection_takes_no_message(server, store, dl, sched, routed, mk):
+    import socket
+    from urllib.parse import urlsplit
+
+    u = urlsplit(server.base)
+    with socket.create_connection((u.hostname, u.port), timeout=10) as s:
+        s.sendall(f"GET /v1/deliveries?wait=60 HTTP/1.1\r\nHost: x\r\n"
+                  f"Authorization: Bearer {routed['host-1']}\r\n\r\n".encode())
+        deadline = time.monotonic() + 10
+        while not dl.signal._waiters and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert dl.signal._waiters
+    deadline = time.monotonic() + 10
+    while dl.signal._waiters and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not dl.signal._waiters  # let go, though nothing fell due
+    wake(mk)
+    sched.run_pass()
+    status, out, _ = server("GET", "/v1/deliveries?wait=0", routed["host-1"])
+    assert status == 200 and [d["attempt"] for d in out["deliveries"]] == [1]
+
+
+@pytest.mark.parametrize("path, name", [("/v1/deliveries?wait=0", "host-1"), ("/v1/events", "pages")])
+def test_head_is_refused_where_a_get_waits(server, store, dl, sched, routed, mk, path, name):
+    wake(mk)
+    sched.run_pass()
+    status, _, headers = server("HEAD", path, routed[name])
+    assert status == 405 and headers.get("allow") == "GET"
+    (d,) = dl.fetch(HOST1)
+    assert d["attempt"] == 1
+
+
+@pytest.mark.parametrize("change", ["another deliverer", "no deliverer", "retired"])
+def test_a_waiting_poll_gets_messages_routed_to_it(store, dl, sched, mk, who, change):
+    """The new deliverer's open poll answers at once, not at the end of its wait."""
+    it = wake(mk, owner="agent-b")
+    store.route("coordinator", "host-2")
+    sched.run_pass()
+
+    async def go():
+        task = asyncio.create_task(dl.long_poll(HOST2, 30, 50, _run))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        if change == "another deliverer":
+            store.route("agent-b", "host-2")
+        elif change == "no deliverer":
+            store.route("agent-b", None)
+        else:
+            store.patch_item(who("coordinator"), it["id"], {"owner": "agent-a"})
+            assert not task.done()
+            store.change_client(who("alice"), "agent-b", {"retired": True})
+        return await asyncio.wait_for(task, 5)
+
+    (d,) = asyncio.run(go())
+    assert d["kind"] == "wake" and d["recipient"] == ("agent-b" if change == "another deliverer" else "coordinator")
+
+
 def test_waiting_long_polls_hold_no_threads(server, routed):
     """Forty deliverer requests waiting don't stop other requests being answered."""
     results = []

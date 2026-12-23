@@ -196,7 +196,10 @@ page can say *why* without another request:
 is how a service that files items for others keeps them current and closes them. Not when the item
 is now owned by a human or a coordinator, and not after it was closed or dropped: then the owner's
 decision stands. The creator may set it `done`, `dropped`, `next` or `waiting`, never `running` (nor
-`running_until`): only the owner knows it is working on it. Its changes are in the history under its own name. An agent that only passed on an
+`running_until`): only the owner knows it is working on it. Nor may an agent set `running` while creating an
+item for another owner or handing one over; an item that was already running when it is handed over
+stays `running`, and its new owner is asked when its lease runs out. The creator's changes are in the
+history under its own name. An agent that only passed on an
 item someone else created has no such right.
 
 Only the owner, a coordinator or a human changes an item's state, besides the creator of a handed-over
@@ -378,7 +381,9 @@ Returns the messages that fell due, are not confirmed, and are not under an unex
 handed out, or handed out more than `lease_seconds` ago), oldest `fell_due_at` first. If there
 are none, Waypoint holds the request for up to `wait` seconds (0–60, default 60) and answers as soon
 as a message falls due, or with `"deliveries": []` at the end. The deliverer asks again straight
-away. A message exists only from the moment it falls due: nothing is queued ahead of time.
+away. A message exists only from the moment it falls due: nothing is queued ahead of time. A
+request whose client has gone away stops waiting and is handed nothing. `HEAD` is refused (`405`)
+here and on `/v1/events`.
 
 **At least once.** A message handed out and not confirmed within `lease_seconds` is handed out
 again, with `attempt` increased and the same `id`. A deliverer keeps the ids it is working on and
@@ -395,6 +400,9 @@ message when it has gone stale:
 - `at_risk`: the same happened to the late item it names;
 - `unblocked`: the item went back to `waiting` (something it waits on was reopened);
 - any kind: its recipient was retired and the coordinator can't take it (see Clients).
+
+A deliverer that already holds a message when it is withdrawn (its recipient was busy) notices that it
+isn't handed out again, after about two leases (a few minutes), and drops it without typing it.
 
 A message (`Delivery`):
 

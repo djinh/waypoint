@@ -140,23 +140,34 @@ def backup(store: Store, directory: str | Path) -> tuple[Path, Path]:
     tmp_db.unlink(missing_ok=True)
     fd = os.open(tmp_db, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(fd)
-    target = sqlite3.connect(str(tmp_db))
-    try:
-        with store.read() as c:
-            c.backup(target)
-    finally:
-        target.close()
-    os.replace(tmp_db, db_path)
-    export = export_json(store)
     tmp_json = d / f".waypoint-{day}.json.tmp"
-    tmp_json.unlink(missing_ok=True)
-    fd = os.open(tmp_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        text = json.dumps(export, indent=1, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:  # an unpaired surrogate stored before the API refused it: escape it
-        text = json.dumps(export, indent=1, ensure_ascii=True).encode("ascii")
-    with os.fdopen(fd, "wb") as f:
-        f.write(text)
+        target = sqlite3.connect(str(tmp_db))
+        try:
+            with store.read() as c:
+                c.backup(target)
+            # SQLite copies damaged pages without looking at them: check the copy before it can
+            # replace that day's good one
+            ok = target.execute("PRAGMA integrity_check(1)").fetchone()
+            if not ok or ok[0] != "ok":
+                raise sqlite3.DatabaseError("the copy fails its integrity check")
+        finally:
+            target.close()
+        export = export_json(store)
+        try:
+            text = json.dumps(export, indent=1, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:  # an unpaired surrogate stored before the API refused it: escape it
+            text = json.dumps(export, indent=1, ensure_ascii=True).encode("ascii")
+        tmp_json.unlink(missing_ok=True)
+        fd = os.open(tmp_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text)
+    except BaseException:
+        tmp_db.unlink(missing_ok=True)
+        tmp_json.unlink(missing_ok=True)
+        raise
+    # both files are complete and checked: only now do they replace that day's pair
+    os.replace(tmp_db, db_path)
     os.replace(tmp_json, json_path)
     return db_path, json_path
 
