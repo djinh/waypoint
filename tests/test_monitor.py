@@ -80,6 +80,17 @@ def test_status_and_metrics_over_http(server, store, tokens, tracks, mk):
     assert "waypoint_scheduler_last_pass_seconds -1" in text
 
 
+def test_metrics_say_when_each_deliverer_last_fetched(store, sched):
+    store.route("agent-a", "host-1")
+    seconds = 'waypoint_deliverer_last_seen_seconds{deliverer="host-1"} '
+    assert seconds + "-1\n" in monitor.metrics(store)  # never
+    Deliveries.of(store).fetch(Client("host-1", "deliverer"))
+    sched.run_pass()
+    store.clock.advance(seconds=90)
+    text = monitor.metrics(store)
+    assert seconds + "90\n" in text and "waypoint_scheduler_last_pass_seconds 90\n" in text
+
+
 def test_settled_messages_are_pruned_after_30_days(store, sched, mk, who):
     store.route("agent-a", "host-1")
     mk("agent-a", "Remind me", wake_at="2026-03-10T09:30:00Z")

@@ -45,9 +45,14 @@ class Outbox:
 
     # ------------------------------------------------------------------ formatting
     def local(self, ts: str) -> str:
-        """A time as people read it in the deployment's zone: '14:00' today, 'Tue 12 Mar 14:00' otherwise."""
+        """A time as people read it in the deployment's zone: '14:00' today, 'Tue 12 Mar 14:00' otherwise.
+        A time at the very edge of the calendar, which that zone can't show, is given in UTC."""
         tz = ZoneInfo(self.store.settings.tz)
-        t = parse_ts(ts).astimezone(tz)
+        t = parse_ts(ts)
+        try:
+            t = t.astimezone(tz)
+        except OverflowError:
+            pass
         now = self.store.now().astimezone(tz)
         return t.strftime("%H:%M") if t.date() == now.date() else t.strftime("%a %d %b %H:%M")
 

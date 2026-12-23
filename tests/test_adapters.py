@@ -187,6 +187,25 @@ def test_tmux_missing_pane_or_server_is_retried():
     assert missing.deliver(DELIVERY) == RETRY
 
 
+def test_a_tmux_that_hangs_is_retried(tmp_path):
+    hangs = tmp_path / "tmux"
+    hangs.write_text("#!/bin/sh\nexec sleep 60\n")
+    hangs.chmod(0o700)
+    started = time.monotonic()
+    assert TmuxAdapter("main", tmux=str(hangs), timeout=0.2).deliver(DELIVERY) == RETRY
+    assert time.monotonic() - started < 30  # given up on, not waited out
+
+
+def test_tmux_typing_failing_is_retried_with_no_enter():
+    """Nothing went into the pane, so nothing is remembered: the next try is a fresh one."""
+    fake = FakeTmux([EMPTY], fail={"send-keys"})
+    adapter = TmuxAdapter("main", run=fake)
+    assert adapter.deliver(DELIVERY) == RETRY
+    assert len(fake.sent()) == 1 and "Enter" not in fake.sent()[0]
+    fake.fail = set()
+    assert adapter.deliver(DELIVERY) == DELIVERED
+
+
 def test_tmux_enter_failing_is_reported():
     fake = FakeTmux([EMPTY])
     real = fake.__call__
@@ -824,6 +843,16 @@ def test_queued_names_only_that_line():
     assert queued(wrapped, TYPED_LINE)
 
 
+def test_a_queued_mark_without_a_line_above_it_is_not_ours():
+    lines = [line for line in queued_pane().splitlines() if TYPED_LINE not in line]
+    assert "Queued" in "\n".join(lines) and not queued("\n".join(lines), TYPED_LINE)
+
+
+def test_two_rules_with_nothing_between_are_no_input_box():
+    screen = "\n".join(["● Done.", RULE, RULE, "  footer"])
+    assert input_box(screen) is None and not input_is_empty(screen)
+
+
 def test_the_watch_looks_every_settle_for_the_watch_time():
     waits = []
     idle = status_pane(IDLE_STATUS[0])
@@ -1022,6 +1051,26 @@ def test_the_clear_sends_no_key_into_a_mode():
     got = TmuxAdapter("main", run=fake).deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter", "Enter", "C-u"]
+
+
+@pytest.mark.parametrize("broken", ["send-keys", "capture-pane"])
+def test_the_clear_stops_when_tmux_fails(broken, caplog):
+    """C-u can't be sent, or the pane can't be read after it: whether the box is empty isn't known,
+    so it is not called cleared, and no more keys go there."""
+    idle = status_pane(IDLE_STATUS[0])
+    fake = FakeTmux([idle, idle, stuck_box(TYPED_LINE)])
+    keys = []
+
+    def run(args):
+        if "send-keys" in args:
+            keys.append(args[-1])
+        if "C-u" in keys and broken in args:
+            return 1, ""
+        return fake(args)
+
+    got = TmuxAdapter("main", run=run).deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
+    assert keys == [TYPED_LINE, "Enter", "Enter", "C-u"] and "left alone" in caplog.text
 
 
 def test_the_clear_sends_nothing_unless_the_box_holds_exactly_our_line(caplog):
@@ -1373,6 +1422,17 @@ def test_a_pending_line_still_in_an_idle_box_is_cleared_after_a_while(caplog):
     assert adapter.deliver(DELIVERY) == CLEARED
     assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter", "C-u"]
     assert "D-7's line still sat in the box after Enter; cleared" in caplog.text
+
+
+def test_a_pending_line_that_wont_clear_is_reported_and_left_alone(caplog):
+    now = [1000.0]
+    adapter, fake = unsure(now, [stuck_box(TYPED_LINE)])  # C-u changes nothing in this pane
+    assert adapter.deliver(DELIVERY) == PENDING
+    now[0] += TmuxAdapter.STUCK
+    got = adapter.deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason == "typed, but not submitted"
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter", "C-u", "C-u"]  # once per box line and once more
+    assert "tried to clear it, but the box isn't empty; left alone" in caplog.text
 
 
 def test_a_stuck_look_that_changes_starts_the_wait_over():

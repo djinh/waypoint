@@ -31,6 +31,10 @@
    "name": "items"
   },
   {
+   "name": "recurrences",
+   "description": "Schedules that give their owner an ordinary item each time."
+  },
+  {
    "name": "tracks"
   },
   {
@@ -451,6 +455,9 @@
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
      }
     }
    },
@@ -525,6 +532,9 @@
      },
      "401": {
       "$ref": "#/components/responses/Unauthorized"
+     },
+     "403": {
+      "$ref": "#/components/responses/Forbidden"
      },
      "404": {
       "$ref": "#/components/responses/NotFound"
@@ -1083,7 +1093,7 @@
      "clients"
     ],
     "summary": "Change a client's label or deliverer, or retire it.",
-    "description": "Retiring is refused (`invalid`, field `retired`) while the client owns open items (hand\nthem to another owner or close them first), and for the coordinator (the configured one,\nor the last coordinator when none is configured). A retired client's token stops working\nand its deliverer registration ends: its waiting messages go to the coordinator if a\ndeliverer reaches it, and are withdrawn otherwise.\n",
+    "description": "Retiring is refused (`invalid`, field `retired`) while the client owns open items (hand\nthem to another owner or close them first), for a deliverer that still has recipients, and\nfor the coordinator (the configured one, or the last coordinator when none is configured).\nA retired client's token stops working and its deliverer registration ends: its waiting\nmessages go to the coordinator if a deliverer reaches it, and are withdrawn otherwise.\n",
     "requestBody": {
      "required": true,
      "content": {
@@ -1209,7 +1219,7 @@
     "summary": "What needs attention, for monitoring and the coordinator's checks.",
     "responses": {
      "200": {
-      "description": "The status. `ok` is false when any list is not empty or the scheduler is behind.",
+      "description": "The status. `ok` is false when a deliverer is silent, any other list is not empty, the\nscheduler is behind, or there is no live coordinator.\n",
       "content": {
        "application/json": {
         "schema": {
