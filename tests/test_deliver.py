@@ -342,7 +342,6 @@ def test_example_config_loads(tmp_path, monkeypatch):
 @pytest.mark.parametrize("body,err", [
     ('[recipient.a]\nadapter = "carrier-pigeon"\n', "adapter must be"),
     ('[recipient.a]\nadapter = "tmux"\n', "missing target"),
-<<<<<<< HEAD
     ('[recipient.a]\nadapter = "push"\nurl = "file:///etc/passwd"\n', "url: an http(s) URL with a host"),
     ('[recipient.a]\nadapter = "push"\nurl = "ntfy.sh/topic"\n', "url: an http(s) URL with a host"),
     ('[recipient.a]\nadapter = "push"\nurl = "https:///topic"\n', "url: an http(s) URL with a host"),
@@ -354,11 +353,8 @@ def test_example_config_loads(tmp_path, monkeypatch):
     ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nsocket = 7\n', "socket: text without control characters"),
     ('[recipient.a]\nadapter = "tmux"\ntarget = "main.0"\n', "target: give session, session:window"),
     ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nprefix = 7\n', "prefix must be text"),
-=======
-    ('[recipient.a]\nadapter = "push"\nurl = "file:///etc/passwd"\n', "url must be http(s)"),
     ('[recipient.a]\nadapter = "push"\nurl = "https://push.example.org/t"\npriority = 5\n', "priority must be text"),
     ('[recipient]\na = "tmux"\n', "a [recipient.a] table"),
->>>>>>> origin/main
 ])
 def test_bad_configs(tmp_path, body, err):
     tok = tmp_path / "token"
