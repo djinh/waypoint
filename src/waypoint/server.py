@@ -35,15 +35,18 @@ def issue_token(path: str, make_token) -> None:
     """Create the token file (mode 0600 from the start, never over an existing file) *before*
     ``make_token()`` changes the database, so a file that can't be written never costs a client
     its working token. The room for the token is written and synced to disk first (a full disk
-    fails here, before anything changed), then the token overwrites it in place. On any failure
-    the new file is removed."""
+    fails here, before anything changed), then the token overwrites it in place. A failure before
+    make_token() returned removes the new file; after that the file is kept, since the old token
+    no longer works and this is the only copy of the new one."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    issued = False
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(b"\n" * TOKEN_ROOM)
             f.flush()
             os.fsync(f.fileno())
             token = (make_token() + "\n").encode("ascii")
+            issued = True
             if len(token) > TOKEN_ROOM:
                 raise ValueError("the token is longer than the room set aside for it")
             f.seek(0)
@@ -52,7 +55,8 @@ def issue_token(path: str, make_token) -> None:
             f.flush()
             os.fsync(f.fileno())
     except BaseException:
-        os.unlink(path)
+        if not issued:
+            os.unlink(path)
         raise
 
 
