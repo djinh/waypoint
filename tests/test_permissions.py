@@ -121,6 +121,9 @@ def test_an_agent_sets_running_only_on_its_own_items(store, mk, who):
     refused(store.patch_item, who("agent-a"), mine["id"],
             {"owner": "agent-b", "running_until": "2030-01-01T00:00:00Z"})
     assert store.get_item(mine["id"])["owner"] == "agent-a"
+    # one that runs already may be handed over: it stays running, on a renewed lease
+    given = store.patch_item(who("agent-a"), mine["id"], {"owner": "agent-b"})
+    assert (given["owner"], given["state"]) == ("agent-b", "running") and given["running_until"]
     for name in ("alice", "coordinator"):  # they change anything
         assert mk("agent-b", "For agent-b", caller=name, state="running")["state"] == "running"
 

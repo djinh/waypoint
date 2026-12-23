@@ -338,3 +338,27 @@ def test_the_role_is_checked_before_a_recurrence_is_looked_up(server, tokens, tr
            for method, tail, body in (("PATCH", "", {"title": "x"}), ("POST", "/checkin", {"result": "ok"}))]
     assert [st for st, _ in got] == [403] * 4 and got[:2] == got[2:]
     assert server("POST", "/v1/recurrences", tokens[name], schedule)[0] == 403
+
+
+def test_a_time_the_zone_cannot_show_does_not_stop_the_scheduler(tmp_path):
+    """The first hours of year 1 don't exist west of UTC; such a time is shown in UTC instead."""
+    from waypoint.scheduler import Scheduler
+
+    st = Store(connect(tmp_path / "w.db"), FakeClock(T0), Settings(tz="America/New_York"))
+    try:
+        for name, role in (("agent-a", "agent"), ("agent-b", "agent"), ("host-1", "deliverer")):
+            st.add_client(name, role)
+        for name in ("agent-a", "agent-b"):
+            st.route(name, "host-1")
+        a = Client("agent-a", "agent")
+        st.put_track(a, "release", {"title": "Release"})
+        edge = "0001-01-01T00:00:00Z"
+        st.create_item(a, {"track": "release", "title": "Edge", "kind": "task", "due_at": edge, "wake_at": edge})
+        st.create_item(Client("agent-b", "agent"), {"track": "release", "title": "Other", "kind": "task",
+                                                    "wake_at": "2026-03-10T09:30:00Z"})
+        Scheduler(st).run_pass()
+        got = Deliveries.of(st).fetch(Client("host-1", "deliverer"))
+        assert {(d["recipient"], d["kind"]) for d in got} == {("agent-a", "wake"), ("agent-a", "nudge"),
+                                                             ("agent-b", "wake")}
+    finally:
+        st.conn.close()
