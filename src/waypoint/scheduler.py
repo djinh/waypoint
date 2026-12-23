@@ -344,7 +344,7 @@ class Scheduler:
             self._occur(c, rec, r, last, note, report, now)
         nxt = recur.next_after(sched, max(last, now), created, tz)
         c.execute("UPDATE recurrences SET last_at = ?, next_at = ? WHERE num = ?", (fmt(last), fmt(nxt), r["num"]))
-        rec._changed(c, r["num"])
+        rec._changed(r["num"])
 
     def _recurrence_failed(self, c, rec, r, exc: Exception) -> None:
         """An occurrence couldn't be made (a bug or bad data): the recurrence pauses, its history says
@@ -358,7 +358,7 @@ class Scheduler:
         self.outbox.add(c, self.store.coordinator(), "recurring", None,
                         f"{rid} ({r['title']}) was paused: creating its occurrence failed ({type(exc).__name__}). "
                         "Check it, then resume it or stop it.")
-        rec._changed(c, r["num"])
+        rec._changed(r["num"])
 
     def _occur(self, c, rec, r, at: datetime, note: str | None, report: PassReport, now: datetime) -> None:
         st = self.store

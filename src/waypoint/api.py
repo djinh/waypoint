@@ -189,12 +189,11 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         tracks = None
         if "track" in q:
             tracks = [t for t in q["track"].split(",") if t]
+            if not tracks:
+                raise ApiError("invalid", "track: comma-separated track ids", field="track")
             for t in tracks:
                 _check_scalar("TrackId", t, "track")
-        frm, to = _ts(q, "from"), _ts(q, "to")
-        if frm and to and to < frm:
-            raise ApiError("invalid", "to: before from", field="to")
-        return JSONResponse(await call(views.timeline, store, frm, to, tracks))
+        return JSONResponse(await call(views.timeline, store, _ts(q, "from"), _ts(q, "to"), tracks))
 
     async def view_for(request: Request):
         _need(caller_of(request), READERS)
@@ -221,6 +220,10 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         states = None if raw == "all" else tuple(s for s in raw.split(",") if s)
         if states is not None and (not states or set(states) - {"active", "paused", "stopped"}):
             raise ApiError("invalid", "state: active, paused, stopped (comma-separated), or all", field="state")
+        if "owner" in q:
+            _check_scalar("ClientName", q["owner"], "owner")
+        if "track" in q:
+            _check_scalar("TrackId", q["track"], "track")
         got = await call(recurrences.list, q.get("owner"), q.get("track"), states)
         return JSONResponse({"recurrences": got})
 

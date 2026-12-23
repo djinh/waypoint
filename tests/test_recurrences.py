@@ -97,7 +97,42 @@ def test_a_new_schedule_takes_effect_from_now_and_versions_conflict(rec, who):
         rec.patch(who("agent-a"), r["id"], {"note": "late", "if_version": 1})
     assert e.value.code == "version_conflict"
     h = rec.get(r["id"], history=True)["history"]
-    assert h[-1]["changes"]["schedule"][1] == '{"every": "30m"}'
+    assert h[-1]["changes"] == {"schedule": [DAILY, {"every": "30m"}]}
+
+
+def test_the_history_names_and_writes_fields_as_the_api_does(rec, who):
+    r = rec.create(who("agent-a"), body())
+    link = {"url": "https://git.example.org/acme/app", "label": None}
+    step = {"after": "2h", "action": "nudge", "to": None}
+    rec.patch(who("agent-a"), r["id"], {"window": "3h", "checkin": True, "links": [link], "overdue": [step],
+                                        "title": "Morning review"})  # the same title: not a change
+    assert rec.get(r["id"], history=True)["history"][-1]["changes"] == {
+        "window": ["1h", "3h"], "checkin": [False, True], "links": [[], [link]], "overdue": [[], [step]]}
+
+
+@pytest.mark.parametrize("state", ["active", "paused"])
+def test_a_patch_that_changes_nothing_leaves_no_trace(rec, who, state):
+    r = rec.create(who("agent-a"), body())
+    if state == "paused":
+        r = rec.patch(who("agent-a"), r["id"], {"state": "paused"})
+    before = rec.get(r["id"], history=True)
+    for same in ({"if_version": r["version"]}, {"state": state}):
+        assert rec.patch(who("agent-a"), r["id"], same) == r
+    assert rec.get(r["id"], history=True) == before
+
+
+def test_a_paused_recurrence_can_still_be_changed(rec, who):
+    r = rec.create(who("agent-a"), body())
+    rec.patch(who("agent-a"), r["id"], {"state": "paused"})
+    got = rec.patch(who("agent-a"), r["id"], {"schedule": {"daily": "10:00"}})
+    assert got["version"] == 3 and got["schedule"] == {"daily": "10:00"} and got["next_at"] is None
+
+
+@pytest.mark.parametrize("query, field", [("owner=", "owner"), ("owner=Not%20a%20name", "owner"),
+                                          ("track=", "track"), ("track=Bad_Id", "track")])
+def test_bad_list_filters_are_refused(server, tokens, query, field):
+    status, out, _ = server("GET", f"/v1/recurrences?{query}", tokens["pages"])
+    assert (status, out["error"]["code"], out["error"]["field"]) == (400, "invalid", field)
 
 
 # ---------------------------------------------------------------- retirement
