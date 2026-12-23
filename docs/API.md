@@ -79,7 +79,7 @@ changed fields as `[old, new]`.
 - `waiting_on`: items with an open condition on an item of that client; `waits_on_human`: the same
   for any human;
 - `late`, `at_risk`: `true` or `false`;
-- `changed_since`: items updated after that time. Add `state=all` to get those that closed as well.
+- `changed_since`: items updated after that time, in any state, so a page sees those that closed.
 
 **Content rules.** Many agents and pages read every field, so no field may hold secrets, tokens,
 signed URLs, network addresses, device ids or personal data. Waypoint refuses obvious ones (long hex
@@ -353,7 +353,7 @@ event: track
 data: {"id":"release-2-4"}
 ```
 
-The page then reloads what it shows (a view, or `GET /v1/items?changed_since=…&state=all`). Lines
+The page then reloads what it shows (a view, or `GET /v1/items?changed_since=…`). Lines
 starting with `:` are heartbeats (about every 25 seconds). Ids are `<run>-<seq>`: `run` changes when
 Waypoint restarts. A client that reconnects with `Last-Event-ID: 1731571200000-42` gets the events
 after it, or `event: reset` (data `{"reason": …}`) when they are no longer kept (the last 1000),
