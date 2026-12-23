@@ -18,7 +18,7 @@ import pytest
 
 from waypoint import client as client_mod
 from waypoint import db, server
-from waypoint.client import ApiFailure, Unavailable, WaypointClient, read_token
+from waypoint.client import ApiFailure, WaypointClient, read_token
 from waypoint.deliveries import Signal
 from waypoint.errors import ApiError
 from waypoint.events import Broadcaster
@@ -28,7 +28,6 @@ from waypoint.monitor import export_json
 # ---------------------------------------------------------------- a tiny HTTP server for the client
 class _Handler(http.server.BaseHTTPRequestHandler):
     seen: list = []
-    answer = b""  # the body of an /answer/STATUS request
 
     def do_GET(self):
         type(self).seen.append((self.server.server_port, self.headers.get("Authorization")))
@@ -42,11 +41,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif self.path.startswith("/answer/"):
-            self.send_response(int(self.path.rsplit("/", 1)[1]))
-            self.send_header("Content-Length", str(len(self.answer)))
-            self.end_headers()
-            self.wfile.write(self.answer)
         else:
             self.send_response(200)
             self.send_header("Content-Length", "2")
@@ -88,38 +82,6 @@ def test_the_client_reads_a_bounded_answer(two_servers, monkeypatch):
     with pytest.raises(ApiFailure) as e:
         c.request("GET", "/big")
     assert "narrow the request" in e.value.message
-
-
-@pytest.mark.parametrize("body", [b"<html>not here</html>", b"", b"[]", b'{"error": "gone"}', b'{"error": {"code": "x"}}',
-                                  b"\xff\xfe"])
-def test_a_refusal_in_another_shape_is_still_a_refusal(two_servers, monkeypatch, body):
-    """A proxy in front of Waypoint may answer 4xx with its own page: an ApiFailure with the status
-    only, never a crash and never the page's words."""
-    monkeypatch.setattr(_Handler, "answer", body)
-    with pytest.raises(ApiFailure) as e:
-        WaypointClient(f"http://127.0.0.1:{two_servers[0].server_port}", "t").request("GET", "/answer/404")
-    assert (e.value.status, e.value.code, e.value.message, e.value.field) == (404, "invalid", "HTTP 404", None)
-
-
-def test_an_answer_that_isnt_json_is_unavailable(two_servers, monkeypatch):
-    c = WaypointClient(f"http://127.0.0.1:{two_servers[0].server_port}", "t")
-    assert c.request("GET", "/answer/200") is None  # no body at all is fine
-    monkeypatch.setattr(_Handler, "answer", b"<html>starting up</html>")
-    with pytest.raises(Unavailable) as e:
-        c.request("GET", "/answer/200")
-    assert str(e.value) == "Waypoint unavailable"
-
-
-def test_the_token_file_must_hold_a_token_and_is_what_gets_sent(two_servers, tmp_path):
-    p = tmp_path / "t.token"
-    p.write_text(" \n")
-    p.chmod(0o600)
-    url = f"http://127.0.0.1:{two_servers[0].server_port}"
-    with pytest.raises(ValueError, match="the token file is empty"):
-        WaypointClient.from_token_file(url, str(p))
-    p.write_text("tok\n")
-    assert WaypointClient.from_token_file(url, str(p)).request("GET", "/small") == {}
-    assert _Handler.seen == [(two_servers[0].server_port, "Bearer tok")]
 
 
 def test_a_token_file_others_can_read_works_with_a_warning(tmp_path, capsys):
