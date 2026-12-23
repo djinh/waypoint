@@ -193,7 +193,13 @@ def main(argv: list[str] | None = None) -> int:
         # never back up (and then prune for) a database that isn't there: connect() would create an
         # empty one, and the nightly job would "work" while the good backups aged out
         db = Path(cfg.database)
-        if not db.is_file() or db.stat().st_size == 0:
+        try:
+            missing = not db.is_file() or db.stat().st_size == 0
+        except OSError as e:  # e.g. no permission to enter its folder
+            print(f"waypointd: backup: the database {cfg.database} can't be reached ({e.strerror}); "
+                  "nothing backed up", file=sys.stderr)
+            return 1
+        if missing:
             print(f"waypointd: backup: the database {cfg.database} is missing or empty; nothing backed up",
                   file=sys.stderr)
             return 1
