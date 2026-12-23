@@ -181,7 +181,8 @@ page can say *why* without another request:
 is how a service that files items for others keeps them current and closes them. Not when the item
 is now owned by a human or a coordinator, and not after it was closed or dropped: then the owner's
 decision stands. The creator may set it `done`, `dropped`, `next` or `waiting`, never `running` (nor
-`running_until`): only the owner knows it is working on it. Its changes are in the history under its own name. An agent that only passed on an
+`running_until`): only the owner knows it is working on it. The same holds while creating the item or
+handing it over. Its changes are in the history under its own name. An agent that only passed on an
 item someone else created has no such right.
 
 Only the owner, a coordinator or a human changes an item's state, besides the creator of a handed-over

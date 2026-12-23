@@ -229,6 +229,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
 
     async def create_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.create, caller, body), status_code=201)
@@ -240,12 +241,14 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
 
     async def patch_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.patch, caller, request.path_params["id"], body))
 
     async def checkin_recurrence(request: Request):
         caller = caller_of(request)
+        _need(caller, ("agent", "human", "coordinator"))
         _query(request, set())
         body = await _body(request)
         return JSONResponse(await call(recurrences.checkin, caller, request.path_params["id"], body))
@@ -386,6 +389,7 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
             Exception: on_error,
         },
     )
+    app.router.redirect_slashes = False  # the contract has no redirects: an unknown path is a 404
     app.state.store = store
     app.state.deliveries = deliveries
     app.state.broadcaster = broadcaster
