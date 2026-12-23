@@ -250,8 +250,9 @@ def _read_capped(p: subprocess.Popen, deadline: float) -> tuple[bytes | None, st
             left = deadline - time.monotonic()
             if left <= 0:
                 return None, "slow"
+            exited = p.poll() is not None  # before the look: what it wrote before exiting is in the pipe
             if not sel.select(min(left, 0.2)):
-                if p.poll() is not None and chunks:
+                if exited and chunks:
                     return b"".join(chunks), None  # it answered and exited; a helper keeps the pipe
                 continue
             data = os.read(fd, MAX_COMMAND_OUTPUT + 1 - size)
@@ -458,7 +459,7 @@ class State:
 _ITEM = re.compile(r"W-[1-9][0-9]*\Z")
 
 
-def load_state(path: str) -> State:
+def load_state(path: str, set_aside: bool = True) -> State:
     """The saved state, or a fresh one if there is none. A file that can't be read as state is
     set aside with a warning and the watcher starts from a new baseline."""
     full = Path(os.path.expanduser(path))
@@ -471,7 +472,10 @@ def load_state(path: str) -> State:
         raise StateUnreadable(f"the state file {path} can't be read ({exc.strerror}); fix it, or remove it "
                               "to start from a new baseline") from None
     except ValueError as exc:
-        _set_aside(full, exc)
+        if set_aside:
+            _set_aside(full, exc)
+        else:
+            log.warning("state file not in the expected form (%s); a run would keep it as .bad", type(exc).__name__)
         return State()
     try:
         if raw.get("version") != STATE_VERSION:
@@ -496,7 +500,10 @@ def load_state(path: str) -> State:
               or not 1 <= s.uidvalidity <= MAX_UID or not 1 <= s.uidnext <= MAX_UID + 1):
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        _set_aside(full, exc)
+        if set_aside:
+            _set_aside(full, exc)
+        else:
+            log.warning("state file not in the expected form (%s); a run would keep it as .bad", type(exc).__name__)
         return State()
     return s
 
@@ -695,7 +702,7 @@ class Watcher:
 # ---------------------------------------------------------------------- command line
 
 
-def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None) -> Watcher:
+def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None, check_only: bool = False) -> Watcher:
     """Read the token and the password (refusing files others may read) and put the watcher together."""
     token = read_secret(cfg.token_file, "token")
     if cfg.password_command:
@@ -706,7 +713,7 @@ def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None) -> Watcher:
         raise ConfigError(f"imap.ca_file: no such file {cfg.ca_file}")
     client = WaypointClient(cfg.url, token, timeout=NETWORK_TIMEOUT)
     return Watcher(cfg, client, Mailbox(cfg, password, connect=connect, ssl_context=ssl_context),
-                   state=load_state(cfg.state_path()))
+                   state=load_state(cfg.state_path(), set_aside=not check_only))
 
 
 def check(w: Watcher) -> list[str]:
@@ -749,7 +756,7 @@ def main(argv: list[str] | None = None, connect=imaplib.IMAP4_SSL, ssl_context=N
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         cfg = load(args.config)
-        w = build(cfg, connect=connect, ssl_context=ssl_context)
+        w = build(cfg, connect=connect, ssl_context=ssl_context, check_only=args.check)
     except (PasswordUnavailable, StateUnreadable) as e:
         # may pass (a password manager not ready yet, a disk back): status 1, so systemd tries again
         print(f"waypoint-imap-watch: {e}", file=sys.stderr)

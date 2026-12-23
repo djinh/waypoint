@@ -984,6 +984,20 @@ def test_main_refuses_readable_files(tmp_path, capsys):
     assert "password file" in err and PASSWORD not in err
 
 
+def test_check_leaves_a_malformed_state_file_where_it_is(tmp_path, server, tokens, store, who, srv, capsys):
+    store.put_track(who("agent-a"), "mail", {"title": "Mail"})
+    files(tmp_path)
+    (tmp_path / "w.token").write_text(tokens["agent-c"] + "\n")
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+    cfg = imapwatch.load(str(p))
+    state = Path(cfg.state_path())
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("not json")
+    imapwatch.main(["--config", str(p), "--check"], connect=srv.connect)
+    assert state.read_text() == "not json" and not state.with_name(state.name + ".bad").exists()
+
+
 def test_check_ok(tmp_path, server, tokens, store, who, srv, capsys):
     store.put_track(who("agent-a"), "mail", {"title": "Mail"})
     files(tmp_path)
