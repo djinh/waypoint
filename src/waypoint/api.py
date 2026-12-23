@@ -340,14 +340,25 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         last = request.headers.get("last-event-id")
         last_id = last[:64] if last else None
         token = request.headers.get("authorization", "").partition(" ")[2].strip()
+        # subscribe now, not when the body starts, so streams opened together all count at once
+        subscription = broadcaster.subscribe(last_id, caller.name)
 
         async def still_allowed() -> bool:
-            # the same token still names the same live client (not retired, not rotated)
-            return await call(store.authenticate, token) == caller
+            # the same token still names the same live client (not retired, not rotated); a busy
+            # database is no answer, so the stream goes on and asks again at the next heartbeat
+            try:
+                now = await call(store.authenticate, token)
+            except sqlite3.OperationalError as exc:
+                if db_busy(exc):
+                    return True
+                raise
+            return now is not None and (now.name, now.role) == (caller.name, caller.role)
 
-        return StreamingResponse(broadcaster.stream(last_id, request.is_disconnected, still_allowed, caller.name),
-                                 media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return _EventStream(broadcaster.stream(last_id, request.is_disconnected, still_allowed, caller.name,
+                                               subscription),
+                            on_close=lambda: broadcaster.unsubscribe(subscription[0]),
+                            media_type="text/event-stream",
+                            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     routes = [
         Route("/v1/health", health, methods=["GET"]),
@@ -482,6 +493,21 @@ def db_busy(exc: sqlite3.OperationalError) -> bool:
     table, a syntax error) is a bug."""
     text = str(exc).lower()
     return "locked" in text or "busy" in text or "disk i/o" in text
+
+
+class _EventStream(StreamingResponse):
+    """A streaming response that always lets its subscription go, also when the body never starts
+    (the client went away before it), so a subscription made in the handler can't leak."""
+
+    def __init__(self, content, on_close, **kw):
+        super().__init__(content, **kw)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 class TokenGuard:

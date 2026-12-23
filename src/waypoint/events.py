@@ -132,12 +132,13 @@ class Broadcaster:
         return f"id: {self.run}-{seq}\nevent: {kind}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
     async def stream(self, last_event_id: str | None, is_disconnected=None, still_allowed=None,
-                     owner: str | None = None):
+                     owner: str | None = None, subscription=None):
         """The event stream for one client. `is_disconnected` (an async callable) is checked every
         second, so a client that went away is let go at once, not at the next heartbeat.
         `still_allowed` (an async callable) is checked at every heartbeat: a client that was retired
-        or got a new token since it opened the stream is let go then."""
-        entry, backlog = self.subscribe(last_event_id, owner)
+        or got a new token since it opened the stream is let go then. `subscription` is what
+        subscribe() returned, when the caller subscribed already (so its limits count it at once)."""
+        entry, backlog = subscription or self.subscribe(last_event_id, owner)
         loop = asyncio.get_running_loop()
         try:
             yield ": connected\n\n"

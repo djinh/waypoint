@@ -210,3 +210,61 @@ def test_one_client_can_hold_only_a_few_streams(stream, store, monkeypatch):
         assert stream().resp.status == 200
     assert stream().resp.status == 503
     assert stream("agent-a").resp.status == 200  # another client still gets one
+
+
+def test_the_per_client_limit_holds_when_streams_open_together(server, tokens, store, monkeypatch):
+    import http.client
+    import threading
+    from urllib.parse import urlsplit
+
+    import waypoint.api as api
+    monkeypatch.setattr(api, "MAX_STREAMS_PER_CLIENT", 3)
+    u = urlsplit(server.base)
+    statuses, conns, lock = [], [], threading.Lock()
+    start = threading.Barrier(12)
+
+    def open_one():
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+        start.wait()
+        conn.request("GET", "/v1/events", headers={"Authorization": f"Bearer {tokens['pages']}"})
+        status = conn.getresponse().status
+        with lock:
+            statuses.append(status)
+            conns.append(conn)
+
+    threads = [threading.Thread(target=open_one) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+    try:
+        assert statuses.count(200) == 3 and statuses.count(503) == 9, statuses
+    finally:
+        for conn in conns:
+            conn.close()
+
+
+def test_changing_a_clients_label_keeps_its_streams(stream, store, who):
+    import time
+    store.broadcaster.heartbeat = 0.2
+    stream()
+    time.sleep(0.3)
+    store.change_client(who("alice"), "pages", {"label": "Status pages"})
+    time.sleep(0.8)
+    assert len(store.broadcaster._subscribers) == 1
+
+
+def test_a_busy_database_at_a_heartbeat_keeps_the_stream(stream, store, monkeypatch):
+    import sqlite3
+    import time
+    store.broadcaster.heartbeat = 0.2
+    s = stream()
+    time.sleep(0.3)
+
+    def busy(token):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "authenticate", busy)
+    time.sleep(0.8)
+    assert len(store.broadcaster._subscribers) == 1
+    assert s.comments.count(": keepalive") >= 2
