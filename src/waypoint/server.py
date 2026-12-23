@@ -104,19 +104,35 @@ def dry_check(cfg, config_only: bool) -> int:
     return 0 if version <= len(MIGRATIONS) else 1
 
 
+def daemon_server(config, on_stop):
+    """A uvicorn server that calls `on_stop` when it starts to stop, before it waits for open requests.
+    (The lifespan shutdown comes only after that wait and after the requests still open are cancelled.)"""
+    import uvicorn
+
+    class DaemonServer(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            on_stop()
+            await super().shutdown(sockets)
+
+    return DaemonServer(config)
+
+
 def serve(cfg) -> None:
     import uvicorn
 
     from .api import create_app
+    from .deliveries import Deliveries
     from .scheduler import Scheduler
 
     store = Store(connect(cfg.database), settings=cfg.settings)
     check_coordinator(store)
     app = create_app(store, scheduler=Scheduler(store))
-    # open event streams would hold a stop forever: give them a few seconds, then close them
+    # open event streams would hold a stop forever: give them a few seconds, then close them.
+    # Waiting delivery long-polls are woken at once so they answer 200 before that wait.
     # limit_concurrency: beyond this many open connections and tasks, uvicorn answers 503 at once
-    server = uvicorn.Server(uvicorn.Config(app, log_level="info", proxy_headers=False, server_header=False,
-                                           timeout_graceful_shutdown=5, limit_concurrency=500))
+    config = uvicorn.Config(app, log_level="info", proxy_headers=False, server_header=False,
+                            timeout_graceful_shutdown=5, limit_concurrency=500)
+    server = daemon_server(config, on_stop=Deliveries.of(store).stop)
     server.run(sockets=bind_sockets(cfg.listen, cfg.port))
 
 

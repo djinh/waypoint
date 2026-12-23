@@ -285,6 +285,7 @@ a sequence number, keeps the last 1000 for clients that reconnect with `Last-Eve
 on every subscriber's asyncio queue with `call_soon_threadsafe`. A full queue (a reader too slow)
 is replaced by a single `reset`. Each stream checks every second whether its client went away, so
 connections are let go at once; `waypointd serve` gives open streams 5 seconds when it stops.
+Waiting long-polls are answered at once, with no deliveries, when it stops.
 
 ## Requests
 

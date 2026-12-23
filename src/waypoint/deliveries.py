@@ -46,6 +46,7 @@ class Signal:
     def __init__(self):
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
+        self.stopped = False
 
     def fire(self) -> None:
         with self._lock:
@@ -57,6 +58,11 @@ class Signal:
             except RuntimeError:  # its loop has closed (shutting down): nobody is waiting there
                 with self._lock:
                     self._waiters.discard(entry)
+
+    def stop(self) -> None:
+        """The daemon is stopping: wake every long-poll and let none wait again."""
+        self.stopped = True
+        self.fire()
 
     def register(self) -> tuple:
         """Start listening before looking, so a signal between the look and the wait isn't lost."""
@@ -87,6 +93,9 @@ class Deliveries:
         store.change_listeners.append(self.on_client_change)
         store.listeners.append(self.on_transitions)
         outbox.on_new_message.append(lambda: self.signal.fire())
+
+    def stop(self) -> None:
+        self.signal.stop()
 
     # ------------------------------------------------------------------ handing out
     def _pending_sql(self) -> str:
@@ -194,7 +203,8 @@ class Deliveries:
 
     async def long_poll(self, caller: Client, wait: float, limit: int, run) -> list[dict]:
         """Answer at once if anything is ready; else hold up to `wait` seconds for a signal or the
-        end of a lease. `run` runs a blocking call off the event loop."""
+        end of a lease. `run` runs a blocking call off the event loop. Once stopped, waiting polls
+        answer at once with no deliveries and new polls do not wait."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
         while True:
@@ -202,16 +212,20 @@ class Deliveries:
             try:
                 got = await run(self.fetch, caller, limit)
                 remaining = deadline - loop.time()
-                if got or remaining <= 0:
+                if got or remaining <= 0 or self.signal.stopped:
                     return got
                 lease_end = await run(self.next_lease_end, caller)
                 if lease_end is not None:
                     until_lease = (lease_end - self.store.now()).total_seconds()
                     remaining = min(remaining, max(until_lease, 0.05))
+                if self.signal.stopped:
+                    return []
                 try:
                     await asyncio.wait_for(entry[1].wait(), timeout=remaining)
                 except asyncio.TimeoutError:
                     pass
+                if self.signal.stopped:
+                    return []
             finally:
                 self.signal.unregister(entry)
 
