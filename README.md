@@ -49,14 +49,14 @@ export WAYPOINT_NAME=alice WAYPOINT_TOKEN_FILE=alice.token
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Every setting, its default and where it is set |
 | [docs/USAGE.md](docs/USAGE.md) | Using it: `wp`, the MCP tools, the HTTP API, what the adapters send, with worked examples |
 | [docs/AGENTS.md](docs/AGENTS.md) | Working with Waypoint: rules for agent sessions, and a block for your agents' instructions |
-| [docs/API.md](docs/API.md), [docs/api/openapi.yaml](docs/api/openapi.yaml) | The HTTP API contract |
+| [docs/API.md](docs/API.md), [docs/api/openapi.yaml](docs/api/openapi.yaml) | The HTTP API: the prose, and the contract |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The code |
 
 ## Developing
 
 ```sh
 uv run --with-editable . --with pytest --with pyyaml python -m pytest -q
-python scripts/sync_openapi.py            # after editing docs/api/openapi.yaml
+python scripts/sync_openapi.py            # after editing docs/api/openapi.yaml; needs PyYAML
 python examples/make_examples.py          # after changing the example scenario
 ```
 

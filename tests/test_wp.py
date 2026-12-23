@@ -9,6 +9,7 @@ import stat
 import pytest
 
 from waypoint import wp
+from waypoint.client import WaypointClient
 
 
 @pytest.fixture
@@ -64,6 +65,90 @@ def test_ask(run, tracks, store):
     assert len(store.items()) == 2
     code, out, _ = run("alice", "ls", "--waiting-on", "alice")
     assert out.startswith("W-1 [waiting] Migration tool")
+
+
+def test_a_question_with_no_item_waiting(run, tracks, store):
+    code, out, _ = run("agent-b", "ask", "alice", "Choose the strategy", "Online or offline?", "--track", "release",
+                       "--due", "2026-03-12T09:00:00Z")
+    assert code == 0 and out.startswith("W-1 [next] Choose the strategy (alice, release)")
+    it = store.get_item("W-1")
+    assert (it["kind"], it["owner"], it["due_at"]) == ("decision", "alice", "2026-03-12T09:00:00Z")
+    assert it["question"]["text"] == "Online or offline?"
+
+
+def test_a_question_on_another_track_with_a_due_time(run, tracks, store):
+    run("agent-b", "add", "Migration tool", "--track", "infra")
+    code, _, _ = run("agent-b", "ask", "alice", "Choose", "Online?", "--for", "W-1", "--track", "release",
+                     "--due", "2026-03-12T09:00:00Z")
+    it = store.get_item("W-2")
+    assert code == 0 and (it["track"], it["due_at"]) == ("release", "2026-03-12T09:00:00Z")
+
+
+def test_owner_when_and_links(run, tracks, store):
+    code, out, _ = run("coordinator", "add", "Cutover", "--track", "release", "--kind", "event", "--owner", "agent-a",
+                       "--when", "2026-03-12", "--until", "2026-03-13", "--link", "https://ci.example.org/run/7")
+    assert code == 0 and "(agent-a, release)" in out and "when 2026-03-12–2026-03-13" in out
+    assert store.get_item("W-1")["when"] == {"start": "2026-03-12", "end": "2026-03-13", "precision": "day"}
+    assert "link: https://ci.example.org/run/7" in run("agent-a", "show", "W-1")[1]
+    assert run("agent-a", "update", "W-1", "--when", "2026-03-12T15:00:00+01:00")[0] == 0
+    assert store.get_item("W-1")["when"] == {"start": "2026-03-12T14:00:00Z", "end": None, "precision": "minute"}
+
+
+def test_an_empty_when_clears_it(run, tracks, store):
+    run("agent-a", "add", "Soak", "--track", "release", "--when", "2026-03-12")
+    assert run("agent-a", "update", "W-1", "--when", "")[0] == 0
+    assert store.get_item("W-1")["when"] is None
+
+
+def test_running_until_on_an_update(run, tracks, store):
+    run("agent-a", "add", "Build", "--track", "release")
+    code, _, _ = run("agent-a", "update", "W-1", "--state", "running", "--running-until", "2026-03-10T12:00:00Z")
+    it = store.get_item("W-1")
+    assert code == 0 and (it["state"], it["running_until"]) == ("running", "2026-03-10T12:00:00Z")
+
+
+def test_a_cut_list_says_so(run, tracks, monkeypatch):
+    real = WaypointClient.request
+
+    def one(self, method, path, body=None, query=None, timeout=None):
+        return real(self, method, path, body, {**query, "limit": 1} if method == "GET" else query, timeout)
+
+    run("agent-a", "add", "A", "--track", "release")
+    assert "narrow the filter" not in run("agent-a", "ls")[1]
+    run("agent-a", "add", "B", "--track", "release")
+    monkeypatch.setattr(WaypointClient, "request", one)
+    assert run("agent-a", "ls")[1].splitlines()[1:] == ["(more; narrow the filter)"]
+
+
+@pytest.mark.parametrize("argv, message", [
+    (("update", "W-1"), "nothing to change"),
+    (("update", "W-1", "--waits-on", "W-2", "--remove-waits-on", "W-3"), "not both"),
+    (("ask", "alice", "Choose", "Online?"), "give --for"),
+])
+def test_what_wp_refuses_before_it_asks_waypoint(run, tracks, store, argv, message):
+    run("agent-a", "add", "A", "--track", "release")
+    version = store.get_item("W-1")["version"]
+    code, out, err = run("agent-a", *argv)
+    assert code == 2 and out == "" and message in err
+    assert len(store.items()) == 1 and store.get_item("W-1")["version"] == version
+
+
+def test_mine_needs_a_name_and_a_token_that_can_be_read(tmp_path, monkeypatch):
+    for k in ("WAYPOINT_URL", "WAYPOINT_TOKEN_FILE", "WAYPOINT_NAME"):
+        monkeypatch.delenv(k, raising=False)
+    tf = tmp_path / "t.token"
+
+    def go():
+        err = io.StringIO()
+        code = wp.main(["--url", "http://127.0.0.1:9", "--token-file", str(tf), "mine"], io.StringIO(), err)
+        return code, err.getvalue().strip()
+
+    assert go() == (2, "wp: cannot read the token file")  # missing
+    tf.write_text("\n")
+    tf.chmod(0o600)
+    assert go() == (2, "wp: cannot read the token file")  # empty
+    tf.write_text("t0ken\n")
+    assert go() == (2, "wp: wp mine needs WAYPOINT_NAME or --name")
 
 
 def test_exit_codes(run, tracks, server, tmp_path):
@@ -151,6 +236,26 @@ def test_clients(run, tmp_path, server):
     assert out.endswith("retired")
     code, out, _ = run("coordinator", "client", "ls")
     assert "agent-d (agent) · retired" in out
+
+
+def test_client_ls_shows_labels_and_when_a_deliverer_last_fetched(run, tmp_path, server, tokens):
+    code, _, err = run("coordinator", "client", "add", "agent-d", "--role", "agent", "--label", "Build agent",
+                       "--token-file", str(tmp_path / "agent-d.token"))
+    assert code == 0 and err.splitlines()[0] == "agent-d (agent) · Build agent"
+    assert "last fetch" not in run("coordinator", "client", "ls")[1]
+    assert server("GET", "/v1/deliveries?wait=0", tokens["host-1"])[0] == 200
+    [line] = [x for x in run("coordinator", "client", "ls")[1].splitlines() if "last fetch" in x]
+    assert line.startswith("host-1 (deliverer) · Host-1 · last fetch ")
+
+
+def test_a_token_file_that_cant_be_written_changes_nothing(run, tmp_path):
+    """The file is made before Waypoint is asked: a wrong path costs no client its working token."""
+    nowhere = str(tmp_path / "no" / "such" / "folder.token")
+    for argv in (("add", "agent-d", "--role", "agent"), ("rotate", "agent-a")):
+        code, _, err = run("coordinator", "client", *argv, "--token-file", nowhere)
+        assert code == 2 and err == "wp: cannot write the token file"
+    assert "agent-d" not in run("coordinator", "client", "ls")[1]
+    assert run("agent-a", "ls")[0] == 0  # its token still works
 
 
 def test_health(server):

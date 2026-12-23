@@ -19,29 +19,32 @@ _PATTERNS = [
     # known token shapes
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),  # JWT
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}"),
-    # signed or credentialed URLs
-    re.compile(r"[?&](?:X-Amz-Signature|X-Amz-Credential|sig|signature|token|access_token|api_key|apikey|key)=", re.I),
-    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
+    # signed or credentialed URLs: in the query (";" separates parameters too) or the fragment
+    re.compile(r"[?&;#](?:X-Amz-Signature|X-Amz-Credential|sig|signature|token|access_token|api_key|apikey|key)=", re.I),
+    re.compile(r"://[^/\s:@]*:[^/\s@]+@"),
     # e-mail addresses
     re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-    # UUIDs (session, device and account ids) and MAC addresses
+    # UUIDs (session, device and account ids) and MAC addresses; punctuation may follow
     re.compile(r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
-               r"(?![0-9A-Fa-f-])"),
-    re.compile(r"(?<![0-9A-Fa-f:-])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}(?![0-9A-Fa-f:-])"),
+               r"(?![0-9A-Fa-f]|-\w)"),
+    re.compile(r"(?<![0-9A-Fa-f:-])[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}(?![0-9A-Fa-f]|[:-]\w)"),
 ]
 
 # Long runs of mixed letters and digits look like random tokens ("a8Fq3..."). "/", "-" and "."
 # separate runs, so URL paths, slugs and dates don't add up to one long "token".
 _TOKENISH = re.compile(r"[A-Za-z0-9_+=]{32,}")
 
-_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\d.])")
-_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?(?![0-9A-Fa-f:])")
+# A dot before or after may be punctuation (the end of a sentence); only a dot and a digit make it longer.
+_IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?!\d|\.\d)")
+# Up to nine colons: the seven of an address written in full, and one of punctuation at either end.
+_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,9}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?(?![0-9A-Fa-f:])")
 
 
 # Base64 and URL-safe tokens contain "-", "/", "+" and "="; a run over this wider class counts
@@ -95,6 +98,11 @@ def _has_address(text: str) -> bool:
             continue
     for m in _IPV6.finditer(text):
         cand = m.group(0)
+        # a single colon at either end is punctuation ("host:2001:db8::1", "2001:db8::1: down")
+        if cand.startswith(":") and not cand.startswith("::"):
+            cand = cand[1:]
+        if cand.endswith(":") and not cand.endswith("::"):
+            cand = cand[:-1]
         if cand.count(":") < 2 or sum(c in "0123456789abcdefABCDEF" for c in cand) < 4:
             continue
         try:

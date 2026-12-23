@@ -78,7 +78,10 @@ def test_wp_recur_commands(server, tokens, tracks, tmp_path, monkeypatch):
     assert run("agent-a", "recur", "ls")[1].startswith("R-1 [active]")
     code, out, _ = run("agent-c", "recur", "done", "R-1", "--note", "ok")
     assert code == 0 and out == "R-1: no open occurrence; recorded"
+    assert run("agent-c", "recur", "failed", "R-1")[:2] == (0, "R-1: no open occurrence; recorded")
     assert run("agent-c", "recur", "pause", "R-1")[0] == 1  # the check-in client may only check in
+    code, out, _ = run("coordinator", "recur", "update", "R-1", "--title", "Backup")
+    assert code == 0 and out.startswith("R-1 [active] Backup") and "every 1d" in out  # the schedule stays
     assert "[paused]" in run("coordinator", "recur", "pause", "R-1")[1]
     assert "[active]" in run("coordinator", "recur", "resume", "R-1")[1]
     assert json.loads(run("coordinator", "--json", "recur", "show", "R-1")[1])["checkin_by"] == "agent-c"
@@ -121,3 +124,25 @@ def test_wp_mine_works_against_a_waypoint_without_recurrences(server, tokens, tr
     monkeypatch.setattr(WaypointClient, "request", older)
     err, text = call(build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a"), "wp_mine")
     assert not err and text == "No open items for agent-a."
+
+
+def test_wp_mine_reports_any_other_failure_of_the_recurrences(server, tokens, tracks, monkeypatch):
+    """Only "there are none here" is quiet: a list that silently misses its recurrences would mislead."""
+    from waypoint.client import Unavailable
+    real = WaypointClient.request
+
+    def down(self, method, path, *a, **kw):
+        if path.startswith("/v1/recurrences"):
+            raise Unavailable()
+        return real(self, method, path, *a, **kw)
+
+    monkeypatch.setattr(WaypointClient, "request", down)
+    err, text = call(build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a"), "wp_mine")
+    assert err and text.endswith("Waypoint unavailable")
+
+
+def test_wp_get_shows_a_recurrences_label_and_note(server, tokens, tracks):
+    a = build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a")
+    call(a, "wp_recur", title="Morning review", track="release", schedule="daily 09:00", label="review", note="short")
+    err, text = call(a, "wp_get", id="r-1")
+    assert not err and text.splitlines()[1:3] == ["label: review", "note: short"]

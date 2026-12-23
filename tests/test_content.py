@@ -26,6 +26,31 @@ REFUSED = [
     "fe80::1ff:fe23:4567:890a",
     "random Zq8x7Vb2Nk4Lm9Pw3Rt6Ys1Ud5Fg0Hj2K",
     "key " + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7d",  # 40 random characters
+    "glpat-" + "AbCdEfGhIjKlMnOpQrSt",
+    "https://example.org/cb#access_token=abc",
+    "https://example.org/hook?a=1;token=abc",
+    "redis://:secret@localhost/0",  # no user name, and no domain the e-mail rule would see
+]
+
+# Punctuation right after (or before) an address or id doesn't hide it.
+REFUSED_WITH_PUNCTUATION = [
+    "the server is 192.0.2.10.",
+    "the server is 192.0.2.10...",
+    "moved from 192.0.2.10. Now on the new one",
+    "net 198.51.100.0/24.",
+    "it is ...192.0.2.10",
+    "2001:db8::1: down since noon",
+    "host:2001:db8::1",
+    "host:2001:db8::1: down",
+    "v6 2001:db8::1.",
+    "host:2001:db8:0:0:0:0:0:1",
+    "2001:db8:0:0:0:0:0:1: down",
+    "host:2001:db8:0:0:0:0:0:1: down",
+    "02:00:5e:10:00:01: no lease",
+    "02-00-5e-10-00-01- no lease",
+    "02:00:5e:10:00:01.",
+    "123e4567-e89b-12d3-a456-426614174000- gone",
+    "123e4567-e89b-12d3-a456-426614174000: gone",
 ]
 
 LINKS_ALLOWED = [
@@ -64,11 +89,23 @@ ALLOWED = [
     "ratio 3:2:1",
     "Production-Release-Checklist-v12 is out",
     "path src/waypoint/scheduler/CatchUpAfterOutage2.py",
+    "section 1.2.3.4.5 of the manual",
+    "release 2.3.5.",
+    "soak ends 12:00:00: then ship",
+    "done at:12:00:00",
+    "std::string: a type",
+    "tokens: none; keys = 3",
+    "https://docs.example.org/guide#key-points",
 ]
 
 
 @pytest.mark.parametrize("text", REFUSED)
 def test_refused(text):
+    assert content.problem(text), text
+
+
+@pytest.mark.parametrize("text", REFUSED_WITH_PUNCTUATION)
+def test_refused_next_to_punctuation(text):
     assert content.problem(text), text
 
 
