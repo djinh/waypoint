@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .deliveries import delivery_id
+from .recurrences import Recurrences
 from .store import Store, item_id
 from .timeutil import fmt, parse_ts
 
@@ -150,8 +151,12 @@ def backup(store: Store, directory: str | Path) -> tuple[Path, Path]:
     tmp_json = d / f".waypoint-{day}.json.tmp"
     tmp_json.unlink(missing_ok=True)
     fd = os.open(tmp_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(export, f, indent=1, ensure_ascii=False)
+    try:
+        text = json.dumps(export, indent=1, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:  # an unpaired surrogate stored before the API refused it: escape it
+        text = json.dumps(export, indent=1, ensure_ascii=True).encode("ascii")
+    with os.fdopen(fd, "wb") as f:
+        f.write(text)
     os.replace(tmp_json, json_path)
     return db_path, json_path
 
@@ -213,7 +218,9 @@ def export_json(store: Store) -> dict:
                        for r in c.execute("SELECT * FROM clients ORDER BY name")]
             items = [store.get_item(it["id"], history=True) for it in store.items()]
             tracks = store.tracks(archived=True)
+            recs = Recurrences.of(store)
+            recurrences = [recs.get(r["id"], history=True) for r in recs.list(states=None)]
         finally:
             c.execute("COMMIT")
     return {"exported_at": fmt(store.now()), "version": __version__, "clients": clients,
-            "tracks": tracks, "items": items}
+            "tracks": tracks, "items": items, "recurrences": recurrences}
