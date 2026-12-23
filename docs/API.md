@@ -10,7 +10,8 @@ do, they do through it.
 
 ## Conventions
 
-- **JSON** in and out, UTF-8, under `/v1`.
+- **JSON** in and out, UTF-8, under `/v1`. Two answers are not JSON: the event stream, and
+  `GET /metrics`, which is also the only path outside `/v1`.
 - **A token on every request** but `GET /v1/health`: `Authorization: Bearer <token>`. Never in a
   URL. A request without a valid token gets `401 unauthorized` (with `WWW-Authenticate: Bearer`)
   and nothing else, not even whether an item exists.
@@ -62,12 +63,24 @@ belongs to a track (the goal it serves; pages draw tracks as lanes).
 | `links` | writer | Up to 10 `{url, label}`, http(s) only: issues, PRs, plans. |
 | `late`, `at_risk`, `at_risk_from` | Waypoint | Derived flags; see below. |
 | `overdue_steps` | Waypoint | Ladder steps taken since the current due time was set. |
+| `recurrence`, `occurrence_at` | Waypoint | For an occurrence of a recurrence: its `R-<n>`, and the scheduled time it stands for. `null` for any other item. |
 | `version` | Waypoint | Goes up with every change; PATCH may send `if_version`. |
 | `created_*`, `updated_*`, `done_at` | Waypoint | Who changed it when. `updated_by` is `null` when the last change was Waypoint's own (a derived state). |
 
 `GET /v1/items/{id}` adds `history`: every change as an event (`created`, `changed`, `derived`,
 `condition_met`, `ladder_step`, `message`), with who (`null` for Waypoint itself), when, and the
 changed fields as `[old, new]`.
+
+**Listing items.** `GET /v1/items` answers `{items, truncated}`, oldest `created_at` first;
+`truncated` is true when more items matched than `limit` (1–2000, default 500). Filters:
+
+- `owner`, `track`;
+- `state`: comma-separated states, or `all`; default `next,running,waiting` (the open ones), or `all`
+  with `changed_since`;
+- `waiting_on`: items with an open condition on an item of that client; `waits_on_human`: the same
+  for any human;
+- `late`, `at_risk`: `true` or `false`;
+- `changed_since`: items updated after that time, closed ones too unless `state` says otherwise.
 
 **Content rules.** Many agents and pages read every field, so no field may hold secrets, tokens,
 signed URLs, network addresses, device ids or personal data. Waypoint refuses obvious ones (long hex
@@ -91,12 +104,13 @@ reports each with `met` and `met_at`:
 A dropped item never meets a condition: whatever waits on it stays `waiting` and becomes at risk,
 and its owner is told to re-plan.
 
-**Asking a human.** `POST /v1/items/{id}/ask` `{human, title, question, label?, track?, due_at?,
-note?, links?}` creates a `decision` owned by that human and makes item `{id}` wait on it, in one
-transaction, and answers `{asked, item}` (201). The caller needs the right to change `{id}`. The same
-question again (same human, title and question text, still open, and `{id}` still waiting on it)
-answers the existing decision with 200 and changes nothing, so a retry never puts a question on a
-human's list twice.
+**Asking a human.** `POST /v1/items/{id}/ask`
+`{human, title, question, answer_at?, label?, track?, due_at?, note?, links?}` creates a `decision`
+owned by that human and makes item `{id}` wait on it, in one transaction, and answers
+`{asked, item}` (201). The caller needs the right to change `{id}`. The same question again (same
+caller, human, title and question text, still open, and `{id}` still waiting on it) answers the
+existing decision with 200 and changes nothing, so a retry never puts a question on a human's list
+twice.
 
 **Where the answer goes (`answer_at`).** Every decision and approval says where the person answers.
 Set it on create, on ask or with a PATCH (`null` goes back to the default):
@@ -104,7 +118,8 @@ Set it on create, on ask or with a PATCH (`null` goes back to the default):
 fragment or `?…` query, so `…/issues/31#issuecomment-5` is given as `…/issues/31`; `…/pull/`,
 `…/pulls/` and `…/merge_requests/` count too) or `{"session": "agent-b"}` (an agent's or coordinator's client
 name). Waypoint reports it with `"default": false`. When none was set and the item was created by an
-agent or coordinator, it reports `{"session": <creator>, "default": true}`: the asking session. A
+agent or coordinator, it reports `{"session": <creator>, "default": true}`: the asking session. When
+none was set and the creator is a human or was retired since, it is `null`. A
 new decision or approval whose `links` include an issue or pull request must say where the answer
 goes: without `answer_at` it is refused (`invalid`, field `answer_at`), because the person couldn't
 tell whether to comment on the issue or answer in the session. Other kinds have `answer_at: null`
@@ -170,11 +185,11 @@ page can say *why* without another request:
 
 | Role | Reads | Writes |
 | --- | --- | --- |
-| `agent` | everything | its own items, and items it hands to another owner |
+| `agent` | everything but the client list | its own items, and items it hands to another owner |
 | `human` | everything | everything |
 | `coordinator` | everything | everything |
 | `deliverer` | its own delivery queue | confirmations of its own messages |
-| `reader` | everything | nothing |
+| `reader` | everything but the client list | nothing |
 
 **Items handed over.** The agent that created a task or an event and handed it to another agent
 (`owner` set on create, or changed later) keeps writing it, state included, while it is open: that
@@ -226,7 +241,8 @@ wakes the owner (delivery kind `recurring`). Waypoint runs no commands.
   `catch_up` (`latest`, the default; `none`), `checkin`, `checkin_by`, `state` (`active`, `paused`, `stopped`),
   and Waypoint's `next_at`, `last_at` and `open_occurrence` (the oldest open occurrence). The content
   check and the length limits are those of items, and so are permissions, with one difference: a
-  recurrence owned by a human is created and changed only by that human or a coordinator.
+  recurrence owned by a human is created and changed only by that human or a coordinator. `kind` is
+  set on create only.
 - **Schedules:** `{"every": "15m"}` (at least `5m`; optional `from` anchor), `{"daily": "09:00"}`,
   `{"weekly": ["mon", "thu"], "at": "06:40"}`, `{"monthly": 1, "at": "04:30"}` (1–28 or `"last"`).
   Wall-clock times are in `tz` (default: the deployment's zone). A time that doesn't exist that day
@@ -236,8 +252,8 @@ wakes the owner (delivery kind `recurring`). Waypoint runs no commands.
   creates both. **Catch-up** after Waypoint's own downtime: `latest` creates one late occurrence for
   the missed span, saying how many were missed; `none` waits for the next.
 - **Pause, resume, stop:** a paused recurrence creates nothing and has `next_at: null`; resuming
-  starts from the next scheduled time. `stopped` is final. A recurrence whose owner is retired
-  pauses itself, and the coordinator is told.
+  starts from the next scheduled time. `stopped` is final. Waypoint pauses a recurrence itself when
+  its owner is retired or its occurrence can't be created, and tells the coordinator.
 - **Missed runs:** an occurrence not done within its window is late and climbs the overdue ladder
   (the recurrence's `overdue`, or the deployment's default), like any item.
 - **Check-ins** (`checkin: true`): a job that stays on a timer reports each run with
@@ -249,8 +265,9 @@ wakes the owner (delivery kind `recurring`). Waypoint runs no commands.
   created up to 5 minutes before its time (at most half the gap to the next one; only while none of
   its occurrences is open), so a job that
   starts on the minute and reports seconds later finds it open; its time, window and due time stay
-  as scheduled, and `next_at` moves on when it is created. With no open occurrence the check-in is recorded
-  in the recurrence's history and answered with `occurrence: null`. Open, late occurrences of
+  as scheduled, and `next_at` moves on when it is created. With no open occurrence the check-in is
+  recorded in the recurrence's history (the API doesn't return it; the backup has it) and answered
+  with `occurrence: null`. Open, late occurrences of
   check-in recurrences are listed in `/v1/status` as `missed_checkins`.
 
 ## Views
@@ -260,9 +277,9 @@ edge and reason already worked out. Both share these fields:
 
 - `generated_at`, `now`: when it was computed, and the "now" its flags refer to.
 - `tz`: the deployment's IANA time zone, for display and for days.
-- `owners`: every client name used in the view (owners, leads, `created_by`, `updated_by`) with its
-  `role` and display `label`. A name without a client (an owner that was retired) has role
-  `unknown`. This is how a page knows which owners are humans.
+- `owners`: every client name used in the view (owners, leads, `created_by`, `updated_by`, and those
+  of the recurrences it shows) with its `role` and display `label`. A name without a client (an
+  owner that was retired) has role `unknown`. This is how a page knows which owners are humans.
 - `tracks`, `items`, `edges`.
 
 An **edge** `{from, to, met}` means `to` waits on `from`. Both ends of every edge are in `items`, and
@@ -285,7 +302,8 @@ Which items are in it:
   be drawn, and every item named in an `at_risk_from`.
 
 `items` are ordered by track order, then dependency order (an item after what it waits on), then
-id. `window` echoes `from` and `to`; `done_days` says how long closed items stay.
+id. `tracks` holds the tracks shown, and those of items pulled in from other tracks. `window` echoes
+`from` and `to`; `done_days` says how long closed items stay.
 
 Placing items in time is the page's job, from these fields:
 - `when.start`/`when.end` with `precision`: `minute` and `hour` are timestamps (cut to the minute,
@@ -321,7 +339,7 @@ views share item shapes and ids, so they combine without translation.
 ### `GET /v1/events`
 
 A server-sent event stream (`text/event-stream`) for pages that update live. After every committed
-change Waypoint sends one event per changed item and per changed track:
+change Waypoint sends one event per changed item, recurrence and track:
 
 ```
 id: 1731571200000-42
@@ -329,24 +347,29 @@ event: item
 data: {"id":"W-12","version":5,"state":"next","updated_at":"2026-03-10T10:31:00Z"}
 
 id: 1731571200000-43
+event: recurrence
+data: {"id":"R-3","version":2,"state":"active","next_at":"2026-03-11T08:00:00Z"}
+
+id: 1731571200000-44
 event: track
 data: {"id":"release-2-4"}
 ```
 
-The page then reloads what it shows (a view, or `GET /v1/items?changed_since=…`). Lines starting with
-`:` are heartbeats (about every 25 seconds). Ids are `<run>-<seq>`: `run` changes when Waypoint
-restarts. A client that reconnects with `Last-Event-ID: 1731571200000-42` gets the events after it,
-or `event: reset` when they are no longer kept (the last 1000), when the id is from an earlier run
-or unreadable, or when it read too slowly; after a reset, reload everything. Any reading role; the token goes in the
-Authorization header (browsers' `EventSource` can't send one, so a page reads the stream through
-its own backend). At most 100 streams are open at once, and at most 10 per client; one more gets
-`503 unavailable`. At each heartbeat the stream checks that its token still names a live client: a
-stream whose client was retired or got a new token ends there.
+The page then reloads what it shows (a view, or `GET /v1/items?changed_since=…`). Lines
+starting with `:` are heartbeats (about every 25 seconds). Ids are `<run>-<seq>`: `run` changes when
+Waypoint restarts. A client that reconnects with `Last-Event-ID: 1731571200000-42` gets the events
+after it, or `event: reset` (data `{"reason": …}`) when they are no longer kept (the last 1000),
+when the id is from an earlier run or unreadable, or when it read too slowly; after a reset, reload
+everything. Any reading role may open it; the token goes in the Authorization header (browsers'
+`EventSource` can't send one, so a page reads the stream through its own backend). At most 100
+streams are open at once, and at most 10 per client; one more gets `503 unavailable`. At each
+heartbeat the stream checks that its token still names a live client: a stream whose client was
+retired or got a new token ends there.
 
 ## Deliveries
 
-Waypoint decides *what* falls due; small deliverers decide *how* it reaches a recipient. Every
-recipient is registered with one deliverer; the deliverer's token says who it is, and it only ever
+Waypoint decides *what* falls due; small deliverers decide *how* it reaches a recipient. A recipient
+is registered with at most one deliverer; the deliverer's token says who it is, and it only ever
 sees its own recipients' messages.
 
 ### `GET /v1/deliveries?wait=60`
@@ -362,12 +385,16 @@ again, with `attempt` increased and the same `id`. A deliverer keeps the ids it 
 ignores repeats; after a crash it simply gets them again. If a deliverer is down, its messages wait
 in Waypoint.
 
-**Withdrawn messages.** An unconfirmed `wake`, `nudge` or `at_risk` message whose item becomes done
-or dropped, or is changed by its owner, is withdrawn: it is never handed out (again), and a
-confirmation of it is accepted but changes nothing. So is an `at_risk` warning when the late item
-it names is changed, and an `unblocked` message whose item went back to `waiting` (something it
-waits on was reopened). This is how a done item's wake-ups are
-cancelled, and why a host that slept through a reminder doesn't type a stale one when it wakes.
+**Withdrawn messages.** A withdrawn message is never handed out (again), and a confirmation of it is
+accepted but changes nothing. This is how a done item's wake-ups are cancelled, and why a host that
+slept through a reminder doesn't type a stale one when it wakes. Waypoint withdraws an unconfirmed
+message when it has gone stale:
+
+- `wake`, `nudge`, `at_risk` and `running_check`: the item is done or dropped, or its owner changed it;
+- `nudge` and `at_risk`: the item got a new due time, whoever set it;
+- `at_risk`: the same happened to the late item it names;
+- `unblocked`: the item went back to `waiting` (something it waits on was reopened);
+- any kind: its recipient was retired and the coordinator can't take it (see Clients).
 
 A message (`Delivery`):
 
@@ -388,16 +415,16 @@ A message (`Delivery`):
 | --- | --- | --- |
 | `wake` | owner | The item's `wake_at` passed. |
 | `unblocked` | owner | A condition was met (an item done, a time passed) and the item is now `next` ("… can start"). A `running` item, whose state isn't derived, gets it too when one of its conditions is met: "… can go on" once all are met, otherwise "… still waits on …". When the owner's own write meets the conditions by closing the items they name, nothing is sent; a time that passed is always told, even when the owner happens to write before the scheduler's next pass. |
-| `replan` | owner | An item it waits on was dropped. |
+| `replan` | owner | An item it waits on was dropped, or was reopened so that the item is `waiting` again. Not sent when the owner's own write did it. |
 | `at_risk` | owner | Something it waits on reached the ladder's `flag` step. |
 | `nudge` | owner | Ladder step: the item is late. |
 | `escalate` | coordinator | Ladder step: the item is late and needs chasing or re-planning. |
 | `notify` | a named human | Ladder step: a push with title and owner only. |
-| `undeliverable` | coordinator | A deliverer gave up on a message. |
+| `undeliverable` | coordinator | A deliverer gave up on a message for someone else. |
 | `deliverer_silent` | coordinator | A deliverer has not fetched for 5 minutes. |
 | `outage` | coordinator | One summary after Waypoint was down: how long, and what was caught up. |
 | `running_check` | owner | A running item's `running_until` passed: still running? (Withdrawn by the owner's next update.) |
-| `recurring` | owner | An occurrence of a recurrence fell due: a new item for its owner. |
+| `recurring` | owner; coordinator | To the owner: an occurrence of a recurrence fell due (a new item), or a check-in reported a failed run. To the coordinator: Waypoint paused a recurrence. |
 
 A message for a recipient that has no deliverer goes to the coordinator, its text starting
 "For <recipient> (no deliverer registered): "; if the coordinator can't be reached either, it waits
@@ -417,8 +444,8 @@ short line (`"ref"` mode) reads the details, e.g. of an outage summary.
 ### `POST /v1/deliveries/{id}/ack`
 
 Body `{"result": "delivered"}` or `{"result": "undeliverable", "detail": "..."}`. `undeliverable`
-means the adapter gave up (the tmux adapter after 30 minutes without an empty input box); Waypoint
-then escalates it, quoting `detail`, so `detail` passes the content check like any other field
+means the adapter gave up, for example after 30 minutes without a chance to type; Waypoint then
+tells the coordinator, quoting `detail`, so `detail` passes the content check like any other field
 (`422 content`; the message stays unconfirmed, so confirm it again without the detail). Confirming
 is idempotent: the same message confirmed again returns the first confirmation. Another
 deliverer's message is `404 not_found`.
@@ -437,14 +464,15 @@ re-route, relabel or retire (a coordinator gets `403`).
   only the client's user can read (`wp client add` does that).
 - `POST /v1/clients/{name}/rotate`: a new token, in the answer only; the old one stops working at
   once.
-- `PATCH /v1/clients/{name}` `{label?, deliverer?, retired?: true}`: change the label, register
-  the client with a deliverer (`null`: none; its waiting messages then go to the coordinator), or
-  retire it. Retiring is refused (`invalid`, field `retired`) while the client owns open items
-  (hand them over or close them first), and for the coordinator: the configured one, or the last
-  coordinator when none is configured. A retired client's token stops working and its deliverer
-  registration ends: messages still waiting for it go to the coordinator if a deliverer reaches the
-  coordinator, and are withdrawn otherwise. Its name stays taken, views show it with role
-  `unknown`, and a question it asked no longer names it as the place to answer.
+- `PATCH /v1/clients/{name}` `{label?, deliverer?, retired?: true}`: change the label, register the
+  client with a deliverer (`null`: none; its waiting messages then go to the coordinator, if a
+  deliverer reaches the coordinator), or retire it. Retiring is refused (`invalid`, field `retired`)
+  while the client owns open items (hand them over or close them first), for a deliverer that still
+  has recipients, and for the coordinator: the configured one, or the last coordinator when none is
+  configured. A retired client's token stops working and its deliverer registration ends: messages
+  still waiting for it go to the coordinator if a deliverer reaches the coordinator, and are
+  withdrawn otherwise. Its name stays taken, views show it with role `unknown`, and a question it
+  asked no longer names it as the place to answer.
 
 ## Monitoring
 
@@ -453,13 +481,14 @@ needs one; any role that reads (agent, human, coordinator, reader) may read thes
 
 - `GET /v1/status`: what needs attention. `scheduler` (the last pass, and `behind` when there was
   none for a minute), `deliverers` (each that serves someone: how many recipients, its last fetch,
-  `silent` after 5 minutes), `recipients_without_deliverer`, `stuck_deliveries` (not confirmed 30
-  minutes after they fell due), `late_items`, `unknown_owners` (open items whose owner isn't a
-  registered client any more) and `running_stale` (running for more than a day without an
-  update), and `coordinator` (`name`, `live`, `routed`: who hears about escalations, whether it is a
-  registered, unretired coordinator, and whether a deliverer reaches it), and `missed_checkins`
-  (open, late occurrences of recurrences with `checkin`). `ok` is true only when all of these lists
-  are empty, the scheduler isn't behind and there is a live coordinator.
+  `silent` after 5 minutes), `recipients_without_deliverer` (clients with open items or waiting
+  messages that no deliverer reaches), `stuck_deliveries` (not confirmed 30 minutes after they fell
+  due), `late_items`, `unknown_owners` (open items whose owner isn't a registered client any more)
+  and `running_stale` (running for more than a day without an update), and `coordinator` (`name`,
+  `live`, `routed`: who hears about escalations, whether it is a registered, unretired coordinator,
+  and whether a deliverer reaches it), and `missed_checkins` (open, late occurrences of recurrences
+  with `checkin`). `ok` is true only when no deliverer is silent, all the other lists are empty, the
+  scheduler isn't behind and there is a live coordinator.
 - `GET /metrics`: the same as counts in the Prometheus text format (`waypoint_items{state=…}`,
   `waypoint_items_late`, `waypoint_items_at_risk`, `waypoint_messages_waiting`,
   `waypoint_deliveries_stuck`, `waypoint_deliverer_last_seen_seconds{deliverer=…}`,
@@ -475,17 +504,13 @@ request body or a token.
 | 400 | `invalid` | Malformed request, bad value or query parameter, unknown field. `field` names it; for a value that is too long or too short the message gives its length and the limit ("note: 260 characters, at most 200"), never the value. |
 | 401 | `unauthorized` | No token, or not a valid one. |
 | 403 | `forbidden` | The caller's role may not do this. |
-| 404 | `not_found` | No such item, track, human, or not the caller's delivery; or no such endpoint. |
+| 404 | `not_found` | No such item, recurrence, human or client; no such delivery, or not the caller's; or no such endpoint. |
 | 405 | `method_not_allowed` | The path exists but not with this method; the `Allow` header lists the methods it has. |
 | 409 | `loop` | The write would close a loop of conditions; `cycle` names it. |
 | 409 | `version_conflict` | `if_version` did not match. |
 | 422 | `content` | A field looks like a secret, an address or personal data; `field` names it. |
-| 503 | `unavailable` | Waypoint is starting or its database is busy; try again. |
+| 503 | `unavailable` | The database is busy, or too many event streams are open; try again. |
 | 500 | `unavailable` | An internal error; the details are in Waypoint's log, never in the answer. |
-
-## Not in this document yet
-
-Nothing: every endpoint of the design is described above.
 
 ## Examples
 
