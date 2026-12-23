@@ -232,6 +232,8 @@ def item_body(args, create: bool) -> dict:
         body["running_until"] = to_ts(args.running_until)
         if create:
             body["state"] = "running"
+    if args.until and not args.when:
+        raise Usage("--until needs --when")
     if args.when is not None:
         body["when"] = to_when(args.when, args.until) if args.when else None
     if args.link:
@@ -388,6 +390,12 @@ def run_recur(args, api, show) -> int:
                                                  ("overlap", "overlap"), ("catch_up", "catch_up"),
                                                  ("checkin", "checkin"), ("checkin_by", "checkin_by"))
                 if getattr(args, a, None) is not None}
+        for k in ("label", "note"):
+            if body.get(k) == "":
+                if args.action == "add":
+                    del body[k]
+                else:
+                    body[k] = None
         if args.schedule:
             body["schedule"] = to_schedule(args.schedule)
         r = api("POST", "/v1/recurrences", body) if args.action == "add" else \
