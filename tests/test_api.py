@@ -238,6 +238,21 @@ def test_state_all_lists_closed_items_too(server, store, tokens, mk, who):
     assert server("GET", "/v1/items?state=,", tokens["pages"])[0] == 400  # no state at all is not "all"
 
 
+def test_changed_since_without_state_lists_every_state(server, store, tokens, mk, who):
+    """The contract: changed_since covers any state, so a page that syncs by time sees items close."""
+    done, still_open = mk("agent-a", "Done"), mk("agent-a", "Open")
+    store.patch_item(who("agent-a"), done["id"], {"state": "done"})
+
+    def listed(query):
+        status, out, _ = server("GET", f"/v1/items{query}", tokens["pages"])
+        assert status == 200
+        return [i["id"] for i in out["items"]]
+
+    since = "changed_since=2026-03-01T00:00:00Z"
+    assert listed(f"?{since}") == [done["id"], still_open["id"]]
+    assert listed(f"?{since}&state=next") == [still_open["id"]]  # an explicit state still filters
+
+
 def test_a_large_body_without_a_length_is_refused(server, store, tokens, tracks):
     """A chunked body names no length up front, so it is counted as it arrives."""
     import http.client

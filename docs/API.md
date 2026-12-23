@@ -339,7 +339,9 @@ restarts. A client that reconnects with `Last-Event-ID: 1731571200000-42` gets t
 or `event: reset` when they are no longer kept (the last 1000), when the id is from an earlier run
 or unreadable, or when it read too slowly; after a reset, reload everything. Any reading role; the token goes in the
 Authorization header (browsers' `EventSource` can't send one, so a page reads the stream through
-its own backend). At most 100 streams are open at once; one more gets `503 unavailable`.
+its own backend). At most 100 streams are open at once, and at most 10 per client; one more gets
+`503 unavailable`. At each heartbeat the stream checks that its token still names a live client: a
+stream whose client was retired or got a new token ends there.
 
 ## Deliveries
 

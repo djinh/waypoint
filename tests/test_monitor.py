@@ -117,6 +117,19 @@ def test_backup_json_export_survives_an_unpaired_surrogate(store, tracks, mk, tm
     assert data["items"][0]["links"][0]["label"] == "\ud800"
 
 
+def test_backup_json_export_has_the_recurrences_and_their_history(store, tracks, who, tmp_path):
+    from waypoint.recurrences import Recurrences
+    recs = Recurrences.of(store)
+    rec = recs.create(who("agent-a"), {"track": "release", "title": "Rotate logs", "kind": "task",
+                                       "schedule": {"daily": "09:00"}})
+    recs.patch(who("agent-a"), rec["id"], {"state": "stopped"})
+    _, json_path = monitor.backup(store, tmp_path / "backup")
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    (got,) = data["recurrences"]  # stopped ones too
+    assert got["id"] == rec["id"] and got["state"] == "stopped"
+    assert [h["event"] for h in got["history"]][0] == "created"
+
+
 def test_backup_command(tmp_path, capsys):
     cfgp = tmp_path / "c.toml"
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n')
