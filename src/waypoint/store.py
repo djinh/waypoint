@@ -284,6 +284,17 @@ class Store:
         if target_role in ("human", "coordinator") and caller.role != "human":
             raise ApiError("forbidden", "only a human manages human and coordinator clients")
 
+    def _deliverer_of_people(self, caller: Client, name: str) -> None:
+        """A deliverer that reaches a human or a coordinator is theirs to manage: whoever holds its
+        token can fetch their messages and confirm them as delivered, so only a human rotates it."""
+        if caller.role == "human":
+            return
+        with self.read() as c:
+            row = c.execute("SELECT 1 FROM clients WHERE deliverer = ? AND role IN ('human','coordinator') "
+                            "AND retired_at IS NULL LIMIT 1", (name,)).fetchone()
+        if row is not None:
+            raise ApiError("forbidden", "only a human manages a deliverer that reaches humans or coordinators")
+
     def register(self, caller: Client, body: dict) -> dict:
         self._admin(caller)
         schema.check("ClientCreate", body)
@@ -302,6 +313,7 @@ class Store:
     def rotate(self, caller: Client, name: str) -> dict:
         self._admin(caller)
         self._admin(caller, self.client_record(name)["role"])
+        self._deliverer_of_people(caller, name)
         token = self.rotate_token(name)
         return {"client": self.client_record(name), "token": token}
 
