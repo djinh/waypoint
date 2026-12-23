@@ -136,6 +136,8 @@ class Store:
         self.change_listeners: list = []
         # Called as fn(c, name) inside the transaction that retires client NAME.
         self.retire_listeners: list = []
+        # Called without arguments when waiting messages may have got another deliverer.
+        self.route_listeners: list = []
         # Called as fn(item_nums, track_ids) after a transaction that changed them has committed.
         self.commit_listeners: list = []
         self._touched_items: set[int] = set()
@@ -230,6 +232,8 @@ class Store:
                 raise ApiError("not_found", "no such client")
             if deliverer is None:
                 self._reroute_to_coordinator(c, name)
+            else:
+                self._rerouted()
 
     def _reroute_to_coordinator(self, c, name: str) -> None:
         """Messages waiting for a recipient nobody can reach any more go to the coordinator."""
@@ -240,6 +244,11 @@ class Store:
                   "WHERE recipient = ? "
                   "AND acked_at IS NULL AND withdrawn_at IS NULL",
                   (coordinator, f"For {name} (no deliverer registered): ", name))
+        self._rerouted()
+
+    def _rerouted(self) -> None:
+        for fn in self.route_listeners:
+            fn()
 
     def deliverer_of(self, name: str | None) -> str | None:
         if not name:
