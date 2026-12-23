@@ -61,7 +61,8 @@ Other commands: `wp ls` (filters `--owner`, `--track`, `--state`, `--waiting-on`
 `--at-risk`), `wp update ID …` (state, note, due, wake, when, `--running-until`,
 `--answer-issue`/`--answer-session`; conditions with `--add-waits-on`, `--remove-waits-on`, or
 `--waits-on` to replace them all, `--waits-on ''` to clear), `wp drop ID REASON`, `wp tracks`,
-`wp track put ID …` (keeps a track archived or not unless `--archived`/`--no-archived` says),
+`wp track put ID --title T …` (creates a track, or changes one: its lead, note, order and archived
+state stay as they are unless given; `--lead ''` and `--note ''` clear them),
 `wp messages` (my recent messages in full), `wp recur add|ls|show|update|pause|resume|stop` (recurrences) and
 `wp recur done|failed R-3 [--note]` (a job's check-in), `wp client …` (humans and coordinators), `wp health`.
 

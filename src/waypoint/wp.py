@@ -163,9 +163,9 @@ def parser() -> argparse.ArgumentParser:
     put = tr.add_parser("put")
     put.add_argument("id")
     put.add_argument("--title", required=True)
-    put.add_argument("--lead")
-    put.add_argument("--note")
-    put.add_argument("--order", type=int, default=None)
+    put.add_argument("--lead", help="'' for none (default: as it is)")
+    put.add_argument("--note", help="'' for none (default: as it is)")
+    put.add_argument("--order", type=int, default=None, help="default: as it is, 0 for a new track")
     put.add_argument("--archived", action=argparse.BooleanOptionalAction, default=None,
                      help="archive or unarchive it (default: as it is)")
 
@@ -368,7 +368,13 @@ def run(args, out, err=None) -> int:
             "order": cur.get("order", 0) if args.order is None else args.order,
             "archived": bool(cur.get("archived", False)) if args.archived is None else args.archived,
         }
-        t = api("PUT", f"/v1/tracks/{tid}", body)
+        try:
+            t = api("PUT", f"/v1/tracks/{tid}", body)
+        except ApiFailure as e:
+            if e.field == "lead" and args.lead is None:  # the kept lead, not one given here
+                raise Usage(f"{tid}'s lead {body['lead']} is no longer a client that can lead it: "
+                            "give --lead NAME, or --lead '' for none") from None
+            raise
         show(t, f"{t['id']}: {t['title']}")
     elif args.cmd == "client":
         return run_client(args, api, show, err)

@@ -271,7 +271,8 @@ def build(client: WaypointClient, me: str) -> MCPServer:
         return f"Asked {human}: {asked['id']} {asked['title']}."
 
     @tool(description="Create (no id: title, track, schedule) or change a recurrence, a schedule that gives its "
-                      "owner an item each time. state: active|paused|stopped (final).", structured_output=False)
+                      "owner an item each time. state (changes only): active|paused|stopped (final). '' clears a "
+                      "note or label.", structured_output=False)
     def wp_recur(id: str | None = None, title: TitleOpt = None, track: str | None = None,
                  schedule: ScheduleText = None, owner: str | None = None, label: Label = None, note: Note = None,
                  window: str | None = None, overlap: str | None = None, catch_up: str | None = None,

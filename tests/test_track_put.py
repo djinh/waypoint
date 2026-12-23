@@ -127,3 +127,17 @@ def test_missing_keys_in_known_track_use_defaults(tmp_path, monkeypatch):
     assert sent[0] == ("GET", "/v1/tracks", None, {"archived": "true"})
     assert sent[1] == ("PUT", "/v1/tracks/ops",
                        {"title": "Operations", "lead": None, "note": None, "order": 0, "archived": False}, None)
+
+
+def test_a_retired_lead_is_named_with_the_way_out(run, store):
+    assert run("alice", "track", "put", "release", "--title", "Release 2.4", "--lead", "agent-c", "--order", "3")[0] == 0
+    store.retire_client("agent-c")
+    before = track(store, "release")
+    code, out, err = run("alice", "track", "put", "release", "--title", "Release 2.5")
+    assert code == 2 and out == "" and "release's lead agent-c is no longer" in err and "--lead ''" in err
+    assert track(store, "release") == before
+    # a lead given here keeps the API's own words
+    code, _, err = run("alice", "track", "put", "release", "--title", "Release 2.5", "--lead", "nobody")
+    assert code == 1 and "no such agent" in err
+    assert run("alice", "track", "put", "release", "--title", "Release 2.5", "--lead", "")[0] == 0
+    assert track(store, "release")["lead"] is None and track(store, "release")["order"] == 3

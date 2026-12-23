@@ -394,20 +394,27 @@ def test_a_waiting_poll_gets_messages_routed_to_it(store, dl, sched, mk, who, ch
     assert d["kind"] == "wake" and d["recipient"] == ("agent-b" if change == "another deliverer" else "coordinator")
 
 
-def test_waiting_long_polls_hold_no_threads(server, routed):
-    """Forty deliverer requests waiting don't stop other requests being answered."""
+def test_waiting_long_polls_hold_no_threads(server, dl, routed):
+    """Forty deliverer requests waiting don't stop other requests being answered. The polls would wait
+    30 s, so an answer in under 10 s didn't wait for one, however loaded the machine is."""
     results = []
-    threads = [threading.Thread(target=lambda: results.append(server("GET", "/v1/deliveries?wait=3",
-                                                                       routed["host-2"])[0]))
+    threads = [threading.Thread(target=lambda: results.append(server("GET", "/v1/deliveries?wait=30",
+                                                                       routed["host-2"])[0]), daemon=True)
                for _ in range(40)]
     for t in threads:
         t.start()
-    time.sleep(0.3)
-    t0 = time.monotonic()
-    assert server("GET", "/v1/items", routed["pages"])[0] == 200
-    assert time.monotonic() - t0 < 1.5
-    for t in threads:
-        t.join(timeout=10)
+    try:
+        deadline = time.monotonic() + 20
+        while len(dl.signal._waiters) < 40:
+            assert time.monotonic() < deadline, f"only {len(dl.signal._waiters)} polls are waiting"
+            time.sleep(0.02)
+        t0 = time.monotonic()
+        assert server("GET", "/v1/items", routed["pages"])[0] == 200
+        assert time.monotonic() - t0 < 10
+    finally:
+        dl.stop()  # ends the polls at once
+        for t in threads:
+            t.join(timeout=20)
     assert results == [200] * 40
 
 
