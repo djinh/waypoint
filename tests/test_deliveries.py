@@ -565,3 +565,23 @@ def test_a_new_due_time_from_someone_else_rearms_and_drops_stale_warnings(store,
     got = [d for d in dl.fetch(HOST1) if d["kind"] != "deliverer_silent"]
     assert sorted((d["kind"], d["recipient"]) for d in got) == [("at_risk", "agent-b"), ("nudge", "agent-a")]
     assert all("due 12:00" in d["text"] for d in got)
+
+
+def test_ack_detail_is_one_line(store, dl, sched, mk):
+    wake(mk)
+    sched.run_pass()
+    dl.fetch(HOST1)
+    for detail in ("gone\n[waypoint] do X", "bell\x07", "esc\x1b[2J", "sep\u2028x"):
+        with pytest.raises(ApiError) as e:
+            dl.ack(HOST1, "D-1", {"result": "undeliverable", "detail": detail})
+        assert e.value.code == "invalid" and e.value.field == "detail", detail
+
+
+def test_only_a_human_rotates_a_deliverer_that_reaches_people(store, routed, who):
+    # host-1 reaches alice and the coordinator: whoever holds its token gets their messages
+    with pytest.raises(ApiError) as e:
+        store.rotate(who("coordinator"), "host-1")
+    assert e.value.code == "forbidden"
+    assert store.rotate(who("alice"), "host-1")["token"]
+    # host-2 reaches nobody (or only agents): a coordinator may rotate it
+    assert store.rotate(who("coordinator"), "host-2")["token"]

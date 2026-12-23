@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Waypoint API
-  version: 2.1.15
+  version: 2.1.19
   summary: Open items, dependencies and wake-ups for a group of agent sessions.
   description: |
     The HTTP API of `waypointd`. Everything else (the MCP server, `wp`, the deliverers) is a client
@@ -1482,7 +1482,9 @@ components:
         detail:
           type: string
           maxLength: 200
-          description: Why it gave up. Quoted to the coordinator, so it passes the content check (`422 content`).
+          pattern: '^[^\x00-\x1F\x7F-\x9F\u2028\u2029]*$'
+          description: Why it gave up, on one line (no line breaks or other control characters). Quoted to the
+            coordinator, so it passes the content check (`422 content`).
     Ack:
       type: object
       additionalProperties: false

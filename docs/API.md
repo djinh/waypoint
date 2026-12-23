@@ -450,7 +450,8 @@ short line (`"ref"` mode) reads the details, e.g. of an outage summary.
 
 Body `{"result": "delivered"}` or `{"result": "undeliverable", "detail": "..."}`. `undeliverable`
 means the adapter gave up, for example after 30 minutes without a chance to type; Waypoint then
-tells the coordinator, quoting `detail`, so `detail` passes the content check like any other field
+tells the coordinator, quoting `detail`, so `detail` is one line (no line breaks or other control
+characters, `400 invalid`) and passes the content check like any other field
 (`422 content`; the message stays unconfirmed, so confirm it again without the detail). Confirming
 is idempotent: the same message confirmed again returns the first confirmation. Another
 deliverer's message is `404 not_found`.
@@ -460,7 +461,8 @@ deliverer's message is `404 not_found`.
 Every caller is a registered client with a name, a role and a token. `/v1/clients` is for
 coordinators and humans only (everyone else gets `403 forbidden`). A coordinator manages agent,
 deliverer and reader clients; human and coordinator clients only a human may create, rotate,
-re-route, relabel or retire (a coordinator gets `403`).
+re-route, relabel or retire (a coordinator gets `403`). The same goes for rotating a deliverer that
+reaches a human or a coordinator: its token fetches their messages.
 
 - `GET /v1/clients`: every client, retired ones included, with its deliverer and, for a
   deliverer, when it last fetched.
