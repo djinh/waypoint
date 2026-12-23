@@ -113,15 +113,19 @@ def test_gives_up_after_30_minutes_from_the_first_hand_out():
     assert client.acks == [("D-1", {"result": "undeliverable", "detail": "no chance to deliver within 30 minutes"})]
 
 
-def test_a_message_handed_out_before_counts_from_then():
-    """After a restart the deliverer doesn't know when it first saw a message; `attempt` tells it
-    roughly how many leases ago that was."""
+def test_after_a_restart_a_message_handed_out_before_gets_its_own_time():
+    """A new run of the deliverer doesn't know whether the recipient was busy all along (the old
+    run's `ever_busy` is gone), so its waiting times count from its own first try, not from the
+    first hand-out: one blocked look after a restart is not 30 minutes of being blocked."""
     client, clock, adapter, d = setup(RETRY)
-    client.batches = [[msg(attempt=15)]]  # 14 leases of 120 s = 28 minutes ago
+    client.batches = [[msg(attempt=15)]]  # first handed out about 28 minutes ago
     round_(d)
     clock.t += 2 * 60
     round_(d)
-    assert client.acks[0][1]["result"] == "undeliverable"
+    assert client.acks == []
+    clock.t += 28 * 60
+    round_(d)
+    assert client.acks[0][1]["detail"] == "no chance to deliver within 30 minutes"
 
 
 def test_unknown_recipient_is_undeliverable_at_once():
@@ -357,16 +361,6 @@ def test_busy_again_resets_the_blocked_clock_but_not_the_4_hours():
     assert client.acks == [("D-1", {"result": "undeliverable", "detail": "the recipient stayed busy for 4 hours"})]
 
 
-def test_never_busy_still_counts_from_the_first_hand_out():
-    client, clock, adapter, d = setup(RETRY)
-    client.batches = [[msg(attempt=15)]]  # first handed out about 28 minutes ago
-    round_(d)
-    clock.t += 2 * 60
-    round_(d)
-    assert client.acks[0][1]["detail"] == "no chance to deliver within 30 minutes"
-
-
-
 def test_after_a_clear_the_next_try_waits_a_minute():
     from waypoint.adapters import CLEARED
     client, clock, adapter, d = setup(CLEARED)
@@ -435,3 +429,90 @@ def test_a_pending_message_is_looked_at_again_and_not_confirmed_until_settled():
     clock.t += 5
     round_(d)
     assert adapter.seen == ["D-1", "D-1", "D-1"] and client.acks == [("D-1", {"result": "delivered"})]
+
+
+
+class RehandingClient(FakeClient):
+    """Like the server: a message handed out and not confirmed comes again after each lease,
+    until it is withdrawn."""
+
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+        self.held = {}  # id -> (delivery, handed out at)
+        self.withdrawn = set()
+
+    def request(self, method, path, body=None, query=None, timeout=None):
+        if method == "GET":
+            got = super().request(method, path, body, query, timeout)
+            now = self.clock.t
+            out = list(got["deliveries"])
+            for d in out:
+                self.held[d["id"]] = (d, now)
+            for did, (d, at) in list(self.held.items()):
+                if did in self.withdrawn or any(x["id"] == did for x in out):
+                    continue
+                if now - at >= 120:
+                    self.held[did] = (d, now)
+                    out.append(dict(d, attempt=d["attempt"] + 1))
+            return {"deliveries": out, "lease_seconds": 120}
+        result = super().request(method, path, body, query, timeout)
+        self.held.pop(path.split("/")[3], None)
+        return result
+
+
+def test_a_withdrawn_message_is_dropped_not_typed():
+    from waypoint.adapters import BUSY
+    clock, adapter = Clock(), Adapter(BUSY)
+    client = RehandingClient(clock)
+    d = Deliverer(client, {"agent-a": adapter}, clock=clock, track_withdrawn=True)
+    client.batches = [[msg()]]
+    for _ in range(10):  # busy for a while: the server keeps handing it out, it stays
+        round_(d)
+        clock.t += 30
+    assert "D-1" in d.pending
+    client.withdrawn.add("D-1")  # its item was closed
+    for _ in range(12):
+        round_(d)
+        clock.t += 30
+    assert "D-1" not in d.pending and client.acks == []
+    adapter.results = [DELIVERED]
+    tries = len(adapter.seen)
+    round_(d)
+    assert len(adapter.seen) == tries  # never typed after all
+
+
+def test_a_held_message_is_kept_while_the_server_still_hands_it_out():
+    from waypoint.adapters import BUSY
+    clock, adapter = Clock(), Adapter(BUSY)
+    client = RehandingClient(clock)
+    d = Deliverer(client, {"agent-a": adapter}, clock=clock, track_withdrawn=True)
+    client.batches = [[msg()]]
+    for _ in range(40):  # 20 minutes busy, handed out again every lease
+        round_(d)
+        clock.t += 30
+    assert "D-1" in d.pending
+    adapter.results = [DELIVERED]
+    round_(d)
+    assert client.acks == [("D-1", {"result": "delivered"})]
+
+
+def test_after_the_machine_slept_the_waiting_times_start_over():
+    clock, adapter = Clock(), Adapter(RETRY)
+    mono = [0.0]
+    client = FakeClient()
+    d = Deliverer(client, {"agent-a": adapter}, clock=clock, monotonic=lambda: mono[0])
+    client.batches = [[msg()]]
+    round_(d)
+    clock.t += 3600  # an hour asleep: the wall clock moved, the monotonic one didn't
+    round_(d)        # the network isn't up yet: one RETRY
+    assert client.acks == []
+    for _ in range(29):
+        clock.t += 60
+        mono[0] += 60
+        round_(d)
+    assert client.acks == []
+    clock.t += 61
+    mono[0] += 61
+    round_(d)
+    assert client.acks[0][1]["detail"] == "no chance to deliver within 30 minutes"

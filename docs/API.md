@@ -367,7 +367,9 @@ or dropped, or is changed by its owner, is withdrawn: it is never handed out (ag
 confirmation of it is accepted but changes nothing. So is an `at_risk` warning when the late item
 it names is changed, and an `unblocked` message whose item went back to `waiting` (something it
 waits on was reopened). This is how a done item's wake-ups are
-cancelled, and why a host that slept through a reminder doesn't type a stale one when it wakes.
+cancelled, and why a host that slept through a reminder doesn't type a stale one when it wakes. A
+deliverer that already holds such a message (its recipient was busy) notices that it isn't handed out
+again and drops it.
 
 A message (`Delivery`):
 

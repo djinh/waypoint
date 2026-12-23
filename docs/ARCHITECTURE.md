@@ -147,10 +147,13 @@ The loop: fetch (`wait=60`, or 5 seconds while something is pending), take in th
 (ignoring ids already pending, and confirming without delivering again ids it delivered before
 whose confirmation was lost), try each pending message whose retry time has come, and confirm what
 is settled. An adapter answers delivered, retry, busy, or undeliverable with a short reason. A
-message still not delivered 30 minutes after its first hand-out (4 hours while the recipient is
-busy working) is confirmed `undeliverable` (Waypoint
-escalates it); after a restart the first hand-out is estimated from `attempt` and the lease.
-Waypoint being down means back-off (1, 2, 4 … 60 seconds); a host that slept just carries on.
+message the recipient was blocked from taking for 30 minutes (4 hours in all while the recipient is
+busy working) is confirmed `undeliverable` (Waypoint escalates it). Those times count from this run's
+first try, and start over after the host slept (the wall clock moved while the monotonic clock
+didn't), so time asleep or before a restart isn't counted as blocked. A held message that the server
+stops handing out (it hands an unconfirmed one out again after every lease) was withdrawn: after two
+leases without it, while fetches work and aren't full, the deliverer drops it, neither typing nor
+confirming it. Waypoint being down means back-off (1, 2, 4 … 60 seconds).
 
 **The tmux adapter** captures the pane with its colours (`capture-pane -p -e`), takes the input box
 as the lines between the last two horizontal rules (a rule may carry a short label, such as the
