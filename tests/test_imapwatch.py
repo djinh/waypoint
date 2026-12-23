@@ -13,8 +13,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -25,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from waypoint import imapwatch
-from waypoint.client import Unavailable, WaypointClient
+from waypoint.client import ApiFailure, Unavailable, WaypointClient
 from waypoint.imapwatch import Config, MailUnavailable, Mailbox, State, Watcher
 from waypoint.timeutil import fmt
 
@@ -55,6 +57,8 @@ class FakeServer:
         self.contexts: list[ssl.SSLContext] = []
         self.search_answer: bytes | None = None  # a raw UID SEARCH answer, to play a hostile server
         self.on_examine = None  # called at EXAMINE: mail that arrives between STATUS and SEARCH
+        self.refuse: dict[str, str] = {}  # command -> the answer it gets instead of OK
+        self.status_answer: list | None = None  # raw STATUS data, to play a broken server
 
     def deliver(self, n=1):
         for _ in range(n):
@@ -104,11 +108,17 @@ class FakeIMAP:
             self.srv.fail_status -= 1
             self.dead = True
             raise imaplib.IMAP4.abort("socket error: EOF")
+        if "STATUS" in self.srv.refuse:
+            return self.srv.refuse["STATUS"], [b"words of the server"]
+        if self.srv.status_answer is not None:
+            return "OK", self.srv.status_answer
         return "OK", [f'{mailbox} (UIDNEXT {self.srv.next_uid} UIDVALIDITY {self.srv.uidvalidity})'.encode()]
 
     def select(self, mailbox="INBOX", readonly=False):
         assert readonly is True, "only EXAMINE (read-only), never SELECT"
         self._rec("EXAMINE")
+        if "EXAMINE" in self.srv.refuse:
+            return self.srv.refuse["EXAMINE"], [b"words of the server"]
         self.selected = True
         if self.srv.on_examine:
             self.srv.on_examine()
@@ -330,6 +340,43 @@ def test_uidvalidity_change_with_a_higher_uidnext_takes_a_new_baseline(setup, sr
     assert (w.state.uidvalidity, w.state.uidnext) == (8, 11) and "EXAMINE" not in srv.commands
 
 
+def test_uidnext_going_down_takes_a_new_baseline(setup, srv, store, who, caplog):
+    """A server that breaks the rules (a restored mailbox with the same UIDVALIDITY): start again from
+    what it says now, rather than wait until UIDNEXT has passed the old number."""
+    make, clock = setup
+    w = make()
+    w.round()  # baseline UIDNEXT 4
+    srv.uids, srv.next_uid = [1], 2
+    w.round()
+    assert open_items(store, who) == [] and w.state.uidnext == 2
+    assert "UIDNEXT went down" in caplog.text
+    srv.deliver()
+    w.round()
+    assert len(open_items(store, who)) == 1
+
+
+def test_an_item_that_cant_be_read_counts_as_open(setup, srv, store, who, caplog):
+    make, clock = setup
+    w = make(min_gap=timedelta(0))
+    w.round()
+    srv.deliver()
+    w.round()
+    [it] = open_items(store, who)
+    real = w.client.request
+
+    def request(method, path, *a, **kw):
+        if path == f"/v1/items/{it['id']}":
+            raise ApiFailure(403, "forbidden", "not for you")
+        return real(method, path, *a, **kw)
+
+    w.client.request = request
+    srv.deliver()
+    clock.advance(hours=1)
+    w.round()
+    assert [i["id"] for i in open_items(store, who)] == [it["id"]]  # no second item on a guess
+    assert w.state.open_item == it["id"] and f"reading {it['id']} refused: forbidden" in caplog.text
+
+
 def test_mail_arriving_between_status_and_search_is_counted_once(setup, srv, store, who):
     make, clock = setup
     w = make(min_gap=timedelta(0))
@@ -532,6 +579,56 @@ def test_a_hostile_search_answer_is_a_mail_failure_not_a_crash(setup, srv, store
     assert len(open_items(store, who)) == 1
 
 
+@pytest.mark.parametrize("command, answer, logged", [
+    ("STATUS", "NO", "status: answered NO"),
+    ("STATUS", "PREAUTH", "status: answered unexpectedly"),
+    ("EXAMINE", "BAD", "examine: answered BAD"),
+])
+def test_a_refused_command_is_a_mail_failure_without_the_servers_words(setup, srv, store, who, caplog, command,
+                                                                       answer, logged):
+    make, clock = setup
+    w = make()
+    w.round()
+    srv.deliver()
+    srv.refuse = {command: answer}
+    slept = []
+    w.run(stop=lambda: len(slept) >= 1, sleep=slept.append)
+    assert slept == [60] and f"mail server: {logged}" in caplog.text
+    assert "words of the server" not in caplog.text and w.mailbox.conn is None
+    assert open_items(store, who) == [] and w.state.uidnext == 4
+    srv.refuse = {}
+    w.round()
+    assert len(open_items(store, who)) == 1
+
+
+@pytest.mark.parametrize("data, logged", [
+    ([None], "without UIDNEXT and UIDVALIDITY"),
+    ([], "without UIDNEXT and UIDVALIDITY"),
+    ([b'"INBOX" (MESSAGES 3)'], "without UIDNEXT and UIDVALIDITY"),
+    ([b'"INBOX" (UIDNEXT soon UIDVALIDITY 7)'], "without UIDNEXT and UIDVALIDITY"),
+    ([b'"INBOX" (UIDNEXT 0 UIDVALIDITY 7)'], "numbers out of range"),
+    ([b'"INBOX" (UIDNEXT 5 UIDVALIDITY 4294967296)'], "numbers out of range"),
+])
+def test_a_broken_status_answer_is_a_mail_failure_and_changes_nothing(setup, srv, store, who, data, logged):
+    make, clock = setup
+    w = make()
+    w.round()
+    before = dataclasses.replace(w.state)
+    srv.status_answer = data
+    with pytest.raises(MailUnavailable, match=logged):
+        w.round()
+    assert w.state == before and w.mailbox.conn is None and open_items(store, who) == []
+
+
+def test_a_stop_during_a_round_ends_it_without_another_wait(setup, srv):
+    make, clock = setup
+    w = make()
+    stops = iter([False, True, True])
+    slept = []
+    w.run(stop=lambda: next(stops), sleep=slept.append)
+    assert slept == [] and srv.commands[-1] == "LOGOUT" and w.mailbox.conn is None
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
 def test_an_unwritable_state_folder_is_logged_and_survived(setup, srv, store, who, tmp_path, caplog):
     make, clock = setup
@@ -595,6 +692,33 @@ def test_a_failed_write_leaves_the_old_state(tmp_path, monkeypatch):
     assert [p.name for p in tmp_path.iterdir()] == ["s.json"]
 
 
+def test_a_failed_write_reports_its_own_error_even_if_the_clean_up_fails(tmp_path, monkeypatch):
+    def fails(why):
+        def boom(*a):
+            raise OSError(why)
+        return boom
+
+    monkeypatch.setattr(imapwatch.os, "replace", fails("disk full"))
+    monkeypatch.setattr(imapwatch.os, "unlink", fails("no such file"))
+    with pytest.raises(OSError, match="disk full"):
+        imapwatch.save_state(str(tmp_path / "s.json"), State())
+
+
+def test_a_folder_that_cant_be_synced_is_no_failure(tmp_path, monkeypatch):
+    """Some network file systems refuse fsync on a folder; the state is written all the same."""
+    real = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(22, "Invalid argument")
+        real(fd)
+
+    monkeypatch.setattr(imapwatch.os, "fsync", fsync)
+    path = tmp_path / "s.json"
+    imapwatch.save_state(str(path), State(mailbox="k", uidvalidity=1, uidnext=2, since=fmt(T0)))
+    assert imapwatch.load_state(str(path)).uidnext == 2
+
+
 @pytest.mark.parametrize("text", ["not json", "[]", '{"version": 1}', '{"version": 2}',
                                   '{"version":1,"mailbox":"k","uidvalidity":"x","uidnext":1,"since":null,'
                                   '"open_item":null,"last_item_at":null}',
@@ -609,6 +733,10 @@ def test_a_failed_write_leaves_the_old_state(tmp_path, monkeypatch):
                                   '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
                                   '{"version":1,"mailbox":"k","uidvalidity":4294967296,"uidnext":5,'
                                   '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":5,"uidvalidity":7,"uidnext":5,'
+                                  '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}',
+                                  '{"version":1,"mailbox":"k","uidvalidity":7,"uidnext":null,"since":null,'
+                                  '"open_item":null,"last_item_at":null}',
                                   '{"version":1,"mailbox":"k","uidvalidity":null,"uidnext":5,'
                                   '"since":"2026-03-10T09:30:00Z","open_item":null,"last_item_at":null}'])
 def test_a_bad_state_file_means_a_new_baseline(tmp_path, text, caplog):
@@ -809,6 +937,31 @@ def test_secret_files(tmp_path):
         imapwatch.read_secret(str(link), "password")  # a symlink is not followed
 
 
+def test_a_secret_file_that_holds_no_secret(tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir(mode=0o700)
+    with pytest.raises(imapwatch.ConfigError, match="is not a regular file"):
+        imapwatch.read_secret(str(folder), "password")
+    big = private(tmp_path / "big", "x" * (imapwatch.MAX_SECRET + 1))
+    with pytest.raises(imapwatch.ConfigError, match="is too large") as e:
+        imapwatch.read_secret(str(big), "password")
+    assert "xxx" not in str(e.value)
+    binary = private(tmp_path / "binary", "")
+    binary.write_bytes(b"\xff\xfepw\n")
+    with pytest.raises(imapwatch.ConfigError, match="is not UTF-8 text"):
+        imapwatch.read_secret(str(binary), "password")
+
+
+def test_the_ca_file_must_exist(tmp_path, srv):
+    p = tmp_path / "w.toml"
+    p.write_text(GOOD.replace('user = "alice"\n', 'user = "alice"\nca_file = "ca.pem"\n'))
+    assert imapwatch.load(str(p)).ca_file == "ca.pem"
+    files(tmp_path)
+    with pytest.raises(imapwatch.ConfigError, match="imap.ca_file: no such file"):
+        imapwatch.build(make_cfg(tmp_path, ca_file=str(tmp_path / "missing.pem")), connect=srv.connect)
+    assert srv.connects == 0
+
+
 def files(tmp_path, token_mode=0o600, pass_mode=0o600):
     private(tmp_path / "w.token", "t0ken\n").chmod(token_mode)
     private(tmp_path / "imap.pass", PASSWORD + "\n").chmod(pass_mode)
@@ -851,6 +1004,44 @@ def test_check_reports_each_problem(tmp_path, server, tokens, srv, capsys):
     assert imapwatch.main(["--config", str(p), "--check"], connect=srv.connect) == 1
     err = capsys.readouterr().err
     assert "no track mail" in err and "imap: login: error" in err and PASSWORD not in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_check_reports_an_unwritable_state_folder_and_waypoint_down(tmp_path, setup, srv):
+    make, clock = setup
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    # the state folder doesn't exist yet: the nearest folder that does decides
+    w = make(client=WaypointClient("http://127.0.0.1:9", "t0ken", timeout=2),
+             state_file=str(folder / "state" / "s.json"))
+    folder.chmod(0o500)
+    try:
+        problems = imapwatch.check(w)
+    finally:
+        folder.chmod(0o700)
+    assert problems == [f"state: can't write in {folder / 'state'}", "waypoint: unavailable"]
+    assert srv.commands[-1] == "LOGOUT"  # the mailbox was tried all the same, and left
+
+
+def test_sigterm_logs_out_and_exits_0(tmp_path, server, srv, monkeypatch):
+    files(tmp_path)
+    p = tmp_path / "w.toml"
+    p.write_text(example_text(tmp_path).replace('url = "http://127.0.0.1:7130"', f'url = "{server.base}"'))
+
+    def run(self):
+        self.round()
+        signal.raise_signal(signal.SIGTERM)
+        pytest.fail("still running after SIGTERM")
+
+    monkeypatch.setattr(Watcher, "run", run)
+    # a handler of the test's own first, so a watcher that sets none fails the test, not the test run
+    before = signal.signal(signal.SIGTERM, lambda *_: None)
+    try:
+        assert imapwatch.main(["--config", str(p)], connect=srv.connect) == 0
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert srv.commands == ["LOGIN", "CAPABILITY", "STATUS", "LOGOUT"]
+    assert json.loads((tmp_path / "state.json").read_text())["uidnext"] == 4
 
 
 def test_check_reports_a_state_file_of_another_mailbox(tmp_path, server, tokens, store, who, srv, capsys):
@@ -1057,6 +1248,14 @@ def test_password_command_not_found_or_too_slow(tmp_path):
         imapwatch.run_password_command([str(tmp_path / "no-such-command")])
     with pytest.raises(imapwatch.PasswordUnavailable, match=r"no answer in 0\.5 s"):
         imapwatch.run_password_command(command(tmp_path, "import time; time.sleep(30)\n"), timeout=0.5)
+
+
+def test_password_command_that_cant_be_run(tmp_path):
+    script = tmp_path / "not-executable"
+    script.write_text("#!/bin/sh\necho pw\n")
+    script.chmod(0o600)
+    with pytest.raises(imapwatch.PasswordUnavailable, match=r"could not run it \(PermissionError\)"):
+        imapwatch.run_password_command([str(script)])
 
 
 def test_password_command_output_is_capped_not_read_to_the_end(tmp_path):
