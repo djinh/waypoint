@@ -232,6 +232,8 @@ def item_body(args, create: bool) -> dict:
         body["running_until"] = to_ts(args.running_until)
         if create:
             body["state"] = "running"
+    if args.until and not args.when:
+        raise Usage("--until needs --when")
     if args.when is not None:
         body["when"] = to_when(args.when, args.until) if args.when else None
     if args.link:
