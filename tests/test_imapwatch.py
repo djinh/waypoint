@@ -59,6 +59,7 @@ class FakeServer:
         self.on_examine = None  # called at EXAMINE: mail that arrives between STATUS and SEARCH
         self.refuse: dict[str, str] = {}  # command -> the answer it gets instead of OK
         self.status_answer: list | None = None  # raw STATUS data, to play a broken server
+        self.literal_status = False  # name the mailbox as a literal in STATUS, as RFC 3501 allows
 
     def deliver(self, n=1):
         for _ in range(n):
@@ -112,7 +113,11 @@ class FakeIMAP:
             return self.srv.refuse["STATUS"], [b"words of the server"]
         if self.srv.status_answer is not None:
             return "OK", self.srv.status_answer
-        return "OK", [f'{mailbox} (UIDNEXT {self.srv.next_uid} UIDVALIDITY {self.srv.uidvalidity})'.encode()]
+        rest = f' (UIDNEXT {self.srv.next_uid} UIDVALIDITY {self.srv.uidvalidity})'.encode()
+        if self.srv.literal_status:
+            name = mailbox.strip('"').encode()
+            return "OK", [(b"{%d}" % len(name), name), rest]
+        return "OK", [mailbox.encode() + rest]
 
     def select(self, mailbox="INBOX", readonly=False):
         assert readonly is True, "only EXAMINE (read-only), never SELECT"
@@ -1312,3 +1317,49 @@ def test_a_failing_password_command_exits_1_so_systemd_retries(tmp_path, server,
     out = capsys.readouterr()
     assert "imap.password_command (" in out.err and "exited with status 2" in out.err
     assert PASSWORD not in out.out + out.err + caplog.text and srv.commands == []
+
+
+
+def test_a_status_answer_with_the_mailbox_as_a_literal_is_read(setup, srv):
+    make, clock = setup
+    srv.literal_status = True
+    w = make()
+    assert w.mailbox.status() == (7, 4)
+
+
+def test_a_fifo_in_place_of_a_secret_file_is_refused_without_hanging(tmp_path):
+    fifo = tmp_path / "token"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(imapwatch.ConfigError, match="not a regular file"):
+        imapwatch.read_secret(str(fifo), "token")
+
+
+def test_a_state_file_that_cant_be_read_stops_the_watcher(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    path = tmp_path / "s.json"
+    path.write_text("{}")
+    os.chmod(path, 0)
+    try:
+        with pytest.raises(imapwatch.StateUnreadable, match="can't be read"):
+            imapwatch.load_state(str(path))
+    finally:
+        os.chmod(path, 0o600)
+
+
+def test_a_malformed_state_file_is_kept_aside(tmp_path, caplog):
+    path = tmp_path / "s.json"
+    path.write_text("not json")
+    assert imapwatch.load_state(str(path)) == State()
+    assert (tmp_path / "s.json.bad").read_text() == "not json" and not path.exists()
+    assert "kept as s.json.bad" in caplog.text
+
+
+def test_password_command_whose_helper_keeps_its_output_open(tmp_path):
+    # the command prints the password and exits, but a helper it started still holds stdout
+    cmd = command(tmp_path, "import subprocess, sys, time\n"
+                            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                            "print('pw', flush=True)\n")
+    t0 = time.monotonic()
+    assert imapwatch.run_password_command(cmd, timeout=10) == "pw"
+    assert time.monotonic() - t0 < 5
