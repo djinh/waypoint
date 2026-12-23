@@ -262,3 +262,72 @@ def test_health(server):
     out = io.StringIO()
     assert wp.main(["--url", server.base, "health"], out, io.StringIO()) == 0
     assert out.getvalue().startswith("ok ")
+
+
+def test_a_full_disk_while_rotating_keeps_the_old_token(run, tmp_path, monkeypatch):
+    """The room for the token is written and synced before Waypoint is asked: a full disk fails
+    then (here: the sync of that room), and the old token still works."""
+    import errno
+    import os
+
+    from waypoint import server as srv_mod
+
+    def full(fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(srv_mod.os, "fsync", full)
+    target = str(tmp_path / "new.token")
+    code, _, err = run("coordinator", "client", "rotate", "agent-a", "--token-file", target)
+    monkeypatch.undo()
+    assert code == 2 and err == "wp: cannot write the token file"
+    assert not os.path.exists(target)
+    assert run("agent-a", "ls")[0] == 0  # its token was never changed
+
+
+def test_a_rotated_token_file_holds_just_the_token(run, tmp_path):
+    target = tmp_path / "new.token"
+    code, _, _ = run("coordinator", "client", "rotate", "agent-a", "--token-file", str(target))
+    assert code == 0
+    text = target.read_text()
+    assert text.endswith("\n") and text.count("\n") == 1 and len(text.strip()) == 43
+
+
+
+def test_a_failure_after_the_token_changed_keeps_the_file(tmp_path, monkeypatch):
+    """Once Waypoint has issued the new token, the file is its only copy: never removed."""
+    import errno
+
+    from waypoint import server as srv_mod
+    calls = []
+
+    def second_fails(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(srv_mod.os, "fsync", second_fails)
+    target = tmp_path / "new.token"
+    with pytest.raises(OSError):
+        srv_mod.issue_token(str(target), lambda: "T" * 43)
+    monkeypatch.undo()
+    assert target.read_text() == "T" * 43 + "\n"
+
+
+
+def test_wp_says_so_when_the_token_changed_but_the_file_failed(run, tmp_path, monkeypatch):
+    import errno
+
+    from waypoint import server as srv_mod
+    calls = []
+
+    def second_fails(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(srv_mod.os, "fsync", second_fails)
+    target = tmp_path / "new.token"
+    code, _, err = run("coordinator", "client", "rotate", "agent-a", "--token-file", str(target))
+    monkeypatch.undo()
+    assert code == 2 and "the token was changed" in err and "only copy" in err
+    assert target.exists()

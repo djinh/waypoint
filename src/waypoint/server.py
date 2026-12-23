@@ -28,16 +28,46 @@ from .errors import ApiError
 from .store import ALL_ROLES, Store
 
 
+INCOMPLETE = ("the token was changed, but writing the file failed at the end; check the file before you "
+              "remove it: it may be the only copy of the new token")
+
+
+class TokenFileIncomplete(OSError):
+    """The token was changed, but writing its file failed at the end: the file is the only copy."""
+
+
+TOKEN_ROOM = 128  # bytes set aside for the token before it exists (tokens are 43 characters)
+
+
 def issue_token(path: str, make_token) -> None:
     """Create the token file (mode 0600 from the start, never over an existing file) *before*
     ``make_token()`` changes the database, so a file that can't be written never costs a client
-    its working token. On any failure the new file is removed."""
+    its working token. The room for the token is written and synced to disk first (a full disk
+    fails here, before anything changed), then the token overwrites it in place. A failure before
+    make_token() returned removes the new file; after that the file is kept, since the old token
+    no longer works and this is the only copy of the new one."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    issued = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(make_token() + "\n")
-    except BaseException:
-        os.unlink(path)
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"\n" * TOKEN_ROOM)
+            f.flush()
+            os.fsync(f.fileno())
+            token = (make_token() + "\n").encode("ascii")
+            issued = True
+            if len(token) > TOKEN_ROOM:
+                raise ValueError("the token is longer than the room set aside for it")
+            f.seek(0)
+            f.write(token)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException as exc:
+        if not issued:
+            os.unlink(path)
+            raise
+        if isinstance(exc, OSError):
+            raise TokenFileIncomplete(exc.errno, exc.strerror) from None
         raise
 
 
@@ -261,6 +291,9 @@ def main(argv: list[str] | None = None) -> int:
         issue_token(args.token_file, make)
     except FileExistsError:
         print("waypointd: the token file exists already; remove it or name another", file=sys.stderr)
+        return 1
+    except TokenFileIncomplete as e:
+        print(f"waypointd: {INCOMPLETE} ({e.strerror})", file=sys.stderr)
         return 1
     except OSError as e:
         print(f"waypointd: cannot write the token file: {e.strerror}", file=sys.stderr)

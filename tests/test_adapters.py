@@ -553,6 +553,9 @@ BUSY_STATUS = [
     f"{ORANGE}·{RESET} {SALMON}Ebbing…{ORANGE} {DIMGREY}(10s · ↓{RESET} {DIMGREY}878 tokens){RESET}",
     f"{ORANGE}✶{RESET} {SALMON}Tinkering…{ORANGE} {DIMGREY}(1h 2m 11s · ↓{RESET} {DIMGREY}5.2k tokens){RESET}",
     "✳ Working… (esc to interrupt)",
+    "✻ Compacting conversation… (1m 3s · ↓ 2.1k tokens)",
+    "✶ Running the test suite… (2m 3s · ↓ 4.4k tokens)",
+    "✶ Baking… (2h 12m 17s · ↓ 129.5k tokens)",  # a real capture, 23 Dec 2026
 ]
 IDLE_STATUS = [
     f"{ORANGE}✻{RESET} {DIMGREY}Worked for 26s · done 1:06 PM{RESET}",
@@ -1736,6 +1739,24 @@ def test_missing_timer_starts_over_after_a_quiet_gap():
     got = adapter.deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
 
+
+
+def test_a_status_line_above_a_task_list_is_busy():
+    tasks = ["  ⎿  ☒ Read the issue", "     ☐ Write the fix", "     ☐ Add tests", "     ☐ Run the suite",
+             "     ☐ Open the PR"]
+    screen = "\n".join(["✢ Thinking… (51s · ↓ 3.2k tokens)", *tasks, "", RULE, "❯ ", RULE, "  Model · ctx 12%"])
+    assert pane_busy(screen)
+    idle = screen.replace("✢ Thinking… (51s · ↓ 3.2k tokens)", "✻ Worked for 51s")
+    assert not pane_busy(idle)
+
+
+
+@pytest.mark.parametrize("line", ["- Retrying the upload… (10s, then 20s)", "Press esc to interrupt a turn.",
+                                  "* Retrying the upload… (10s, then 20s)", "· Waiting… (5s or so)",
+                                  "● Waiting… (5s at most)", "  Building… (3m 2s)"])
+def test_ordinary_output_on_an_idle_screen_is_not_a_running_turn(line):
+    screen = "\n".join([line, "", "✻ Worked for 51s", "", RULE, "❯ ", RULE, "  Model · ctx 12%"])
+    assert not pane_busy(screen)
 
 
 @pytest.mark.parametrize("target,pane,session", [
