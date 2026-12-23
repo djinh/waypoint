@@ -43,7 +43,8 @@ _TOKENISH = re.compile(r"[A-Za-z0-9_+=]{32,}")
 
 # A dot before or after may be punctuation (the end of a sentence); only a dot and a digit make it longer.
 _IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?!\d|\.\d)")
-_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?(?![0-9A-Fa-f:])")
+# Up to nine colons: the seven of an address written in full, and one of punctuation at either end.
+_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,9}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?(?![0-9A-Fa-f:])")
 
 
 # Base64 and URL-safe tokens contain "-", "/", "+" and "="; a run over this wider class counts

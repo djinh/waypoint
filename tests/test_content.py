@@ -29,7 +29,7 @@ REFUSED = [
     "glpat-" + "AbCdEfGhIjKlMnOpQrSt",
     "https://example.org/cb#access_token=abc",
     "https://example.org/hook?a=1;token=abc",
-    "https://:secret@example.org/",
+    "redis://:secret@localhost/0",  # no user name, and no domain the e-mail rule would see
 ]
 
 # Punctuation right after (or before) an address or id doesn't hide it.
@@ -43,6 +43,9 @@ REFUSED_WITH_PUNCTUATION = [
     "host:2001:db8::1",
     "host:2001:db8::1: down",
     "v6 2001:db8::1.",
+    "host:2001:db8:0:0:0:0:0:1",
+    "2001:db8:0:0:0:0:0:1: down",
+    "host:2001:db8:0:0:0:0:0:1: down",
     "02:00:5e:10:00:01: no lease",
     "02-00-5e-10-00-01- no lease",
     "02:00:5e:10:00:01.",
