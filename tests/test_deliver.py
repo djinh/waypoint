@@ -282,13 +282,35 @@ def test_example_config_loads(tmp_path, monkeypatch):
 @pytest.mark.parametrize("body,err", [
     ('[recipient.a]\nadapter = "carrier-pigeon"\n', "adapter must be"),
     ('[recipient.a]\nadapter = "tmux"\n', "missing target"),
-    ('[recipient.a]\nadapter = "push"\nurl = "file:///etc/passwd"\n', "url must be http(s)"),
+    ('[recipient.a]\nadapter = "push"\nurl = "file:///etc/passwd"\n', "url: an http(s) URL with a host"),
+    ('[recipient.a]\nadapter = "push"\nurl = "ntfy.sh/topic"\n', "url: an http(s) URL with a host"),
+    ('[recipient.a]\nadapter = "push"\nurl = "https:///topic"\n', "url: an http(s) URL with a host"),
+    ('[recipient.a]\nadapter = "webhook"\nurl = "https://e.org/a b"\n', "url: text without spaces"),
+    ('[recipient.a]\nadapter = "webhook"\nurl = 3\n', "url: text without spaces"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = ""\n', "target: text without spaces"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = 3\n', "target: text without spaces"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = "1"\n', "target must name a session"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nsocket = 7\n', "socket: text without spaces"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nprefix = 7\n', "prefix must be text"),
 ])
 def test_bad_configs(tmp_path, body, err):
     tok = tmp_path / "token"
     tok.write_text("t0ken\n")
     cfg = tmp_path / "d.toml"
     cfg.write_text(f'[waypoint]\ntoken_file = "{tok}"\n{body}')
+    with pytest.raises(deliver.ConfigError, match=re.escape(err)):
+        deliver.load(str(cfg))
+
+
+@pytest.mark.parametrize("waypoint,err", [
+    ('url = "127.0.0.1:7130"\n', "waypoint.url: an http(s) URL with a host"),
+    ('url = 7130\n', "waypoint.url: text without spaces"),
+])
+def test_bad_waypoint_settings(tmp_path, waypoint, err):
+    tok = tmp_path / "token"
+    tok.write_text("t0ken\n")
+    cfg = tmp_path / "d.toml"
+    cfg.write_text(f'[waypoint]\ntoken_file = "{tok}"\n{waypoint}')
     with pytest.raises(deliver.ConfigError, match=re.escape(err)):
         deliver.load(str(cfg))
 
