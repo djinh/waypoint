@@ -667,7 +667,10 @@ class Store:
             raise ApiError("invalid", "human: no such human", field="human")
         with self.tx() as c:
             row = self._row(c, num)
-            if caller.role == "agent" and row["owner"] != caller.name:
+            # the same right as for changing the item: its owner, or the agent that created it and
+            # handed it to another agent (asking adds a condition, which the creator may do too)
+            if caller.role == "agent" and row["owner"] != caller.name and not self._creator_changes(
+                    c, caller, row, {"add_waits_on": []}):
                 raise ApiError("forbidden", "an agent changes only its own items")
             q = body["question"]
             for cand in c.execute(

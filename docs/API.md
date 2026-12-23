@@ -75,11 +75,12 @@ changed fields as `[old, new]`.
 `truncated` is true when more items matched than `limit` (1–2000, default 500). Filters:
 
 - `owner`, `track`;
-- `state`: comma-separated states, or `all`; default `next,running,waiting` (the open ones);
+- `state`: comma-separated states, or `all`; default `next,running,waiting` (the open ones), or `all`
+  with `changed_since`;
 - `waiting_on`: items with an open condition on an item of that client; `waits_on_human`: the same
   for any human;
 - `late`, `at_risk`: `true` or `false`;
-- `changed_since`: items updated after that time, in any state, so a page sees those that closed.
+- `changed_since`: items updated after that time, closed ones too unless `state` says otherwise.
 
 **Content rules.** Many agents and pages read every field, so no field may hold secrets, tokens,
 signed URLs, network addresses, device ids or personal data. Waypoint refuses obvious ones (long hex
@@ -265,7 +266,7 @@ wakes the owner (delivery kind `recurring`). Waypoint runs no commands.
   its occurrences is open), so a job that
   starts on the minute and reports seconds later finds it open; its time, window and due time stay
   as scheduled, and `next_at` moves on when it is created. With no open occurrence the check-in is
-  recorded in the recurrence's history (kept in the database; the API doesn't return it) and answered
+  recorded in the recurrence's history (the API doesn't return it; the backup has it) and answered
   with `occurrence: null`. Open, late occurrences of
   check-in recurrences are listed in `/v1/status` as `missed_checkins`.
 
@@ -290,7 +291,8 @@ For the time page: lanes per track, items placed by time, undated items in depen
 page does the bucketing (24, 12, 6 or 3 hours) itself.
 
 Query: `from` (default now minus `done_days`), `to` (default now plus 9 days), `track`
-(comma-separated; default every track that is not archived).
+(comma-separated; default every track that is not archived). An empty `track`, or a window that ends
+before it starts (a default counts too, when only one of `from` and `to` is given), is `400 invalid`.
 
 Which items are in it:
 - every open item (`next`, `running`, `waiting`) of the tracks shown, dated or not, also when its

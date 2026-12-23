@@ -102,7 +102,7 @@
      {
       "name": "state",
       "in": "query",
-      "description": "Comma-separated states, or `all`. Default `next,running,waiting` (the open ones).",
+      "description": "Comma-separated states, or `all`. Default `next,running,waiting` (the open ones); with `changed_since`, the default is `all`.",
       "schema": {
        "type": "string",
        "examples": [

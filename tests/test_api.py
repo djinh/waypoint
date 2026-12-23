@@ -165,6 +165,29 @@ def test_views_over_http(server, tokens, mk):
     assert {t["id"] for t in tl["tracks"]} == {"infra", "release"}
 
 
+@pytest.mark.parametrize("query, field", [
+    ("track=", "track"), ("track=,", "track"),
+    ("from=2026-03-19T09:30:01Z", "from"),  # to defaults to now plus 9 days
+    ("to=2026-03-07T09:29:59Z", "to"),  # from defaults to now minus 3 days
+    ("from=2026-03-10T00:00:00Z&to=2026-03-09T00:00:00Z", "to"),
+])
+def test_an_empty_track_filter_or_an_inverted_window_is_refused(server, tokens, tracks, query, field):
+    status, out, _ = server("GET", f"/v1/views/timeline?{query}", tokens["pages"])
+    assert (status, out["error"]["code"], out["error"]["field"]) == (400, "invalid", field)
+
+
+@pytest.mark.parametrize("query", ["from=2026-03-19T09:30:00Z", "to=2026-03-07T09:30:00Z"])
+def test_a_window_may_start_or_end_at_the_others_default(server, tokens, tracks, query):
+    assert server("GET", f"/v1/views/timeline?{query}", tokens["pages"])[0] == 200
+
+
+def test_archived_tracks_only_when_named(server, tokens, tracks):
+    assert server("PUT", "/v1/tracks/old", tokens["alice"], {"title": "Old", "archived": True})[0] == 200
+    for query, expected in (("", {"infra", "release"}), ("?track=old", {"old"}), ("?track=old,infra", {"old", "infra"})):
+        status, tl, _ = server("GET", f"/v1/views/timeline{query}", tokens["pages"])
+        assert status == 200 and {t["id"] for t in tl["tracks"]} == expected, query
+
+
 def test_internal_errors_log_the_type_only(server, store, tokens, capfd, caplog):
     """An unexpected error answers 500 in the contract's shape; its message never reaches a log."""
 
@@ -213,6 +236,21 @@ def test_state_all_lists_closed_items_too(server, store, tokens, mk, who):
     assert listed("") == [still_open["id"]]
     assert listed("?state=all") == [done["id"], still_open["id"]]
     assert server("GET", "/v1/items?state=,", tokens["pages"])[0] == 400  # no state at all is not "all"
+
+
+def test_changed_since_without_state_lists_every_state(server, store, tokens, mk, who):
+    """The contract: changed_since covers any state, so a page that syncs by time sees items close."""
+    done, still_open = mk("agent-a", "Done"), mk("agent-a", "Open")
+    store.patch_item(who("agent-a"), done["id"], {"state": "done"})
+
+    def listed(query):
+        status, out, _ = server("GET", f"/v1/items{query}", tokens["pages"])
+        assert status == 200
+        return [i["id"] for i in out["items"]]
+
+    since = "changed_since=2026-03-01T00:00:00Z"
+    assert listed(f"?{since}") == [done["id"], still_open["id"]]
+    assert listed(f"?{since}&state=next") == [still_open["id"]]  # an explicit state still filters
 
 
 def test_a_large_body_without_a_length_is_refused(server, store, tokens, tracks):
@@ -275,3 +313,49 @@ def test_only_a_requests_error_is_swallowed(kind, raised):
             asyncio.run(run())
     else:
         asyncio.run(run())
+
+
+def test_text_must_be_valid_unicode(server, store, tokens, tracks):
+    # "\ud800" is half of a surrogate pair: valid as a JSON escape, but not text UTF-8 can carry
+    cases = [
+        b'{"track": "release", "title": "x", "kind": "task", "links": [{"url": "https://e.org/", "label": "\\ud800"}]}',
+        b'{"track": "release", "title": "x", "kind": "task", "links": [{"url": "https://e.org/\\udfff"}]}',
+        b'{"track": "release", "title": "x", "kind": "decision", "owner": "alice", "question": {"text": "a\\ud83d"}}',
+        b'{"track": "release", "title": "x", "kind": "task", "\\ud800": 1}',
+    ]
+    for raw in cases:
+        status, out, _ = server("POST", "/v1/items", tokens["agent-a"], raw=raw)
+        assert status == 400 and out["error"]["code"] == "invalid" and "Unicode" in out["error"]["message"], raw
+    assert server("GET", "/v1/items?state=all", tokens["pages"])[1]["items"] == []  # nothing stored
+    # a whole pair is an ordinary character
+    status, item, _ = server("POST", "/v1/items", tokens["agent-a"],
+                             raw=b'{"track": "release", "title": "x", "kind": "task", "note": "ok \\ud83d\\ude00"}')
+    assert status == 201 and item["note"] == "ok \U0001F600"
+
+
+def test_a_stored_unpaired_surrogate_does_not_break_reads(server, store, tokens, mk):
+    # stored before the API refused it: answers still go out, with the value as a JSON escape
+    item = mk("agent-a", "Old item", links=[{"url": "https://e.org/", "label": "\ud800"}])
+    status, listed, _ = server("GET", "/v1/items", tokens["pages"])
+    assert status == 200 and listed["items"][0]["links"][0]["label"] == "\ud800"
+    status, detail, _ = server("GET", f"/v1/items/{item['id']}", tokens["pages"])
+    assert status == 200
+    assert server("GET", "/v1/views/timeline", tokens["pages"])[0] == 200
+
+
+def test_deeply_nested_json_is_refused(server, tokens, tracks):
+    raw = b'{"note": ' + b"[" * 20_000 + b"]" * 20_000 + b"}"
+    status, out, _ = server("POST", "/v1/items", tokens["agent-a"], raw=raw)
+    assert status == 400 and out["error"]["code"] == "invalid"
+
+
+def test_times_before_the_year_1000_keep_four_digits(server, store, tokens, tracks):
+    status, item, _ = server("POST", "/v1/items", tokens["agent-a"], {
+        "track": "release", "title": "Odd wake", "kind": "task", "wake_at": "0001-01-01T00:00:00Z"})
+    assert status == 201 and item["wake_at"] == "0001-01-01T00:00:00Z"
+    status, got, _ = server("GET", f"/v1/items/{item['id']}", tokens["pages"])
+    assert status == 200 and got["wake_at"] == "0001-01-01T00:00:00Z"
+    # compared as text, a year 999 time is in the past, as it should be
+    status, out, _ = server("PATCH", f"/v1/items/{item['id']}", tokens["agent-a"],
+                            {"state": "running", "running_until": "0999-01-01T00:00:00Z"})
+    assert status == 400 and out["error"]["field"] == "running_until", out
