@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
 import pytest
 
+from waypoint.api import ErrorGuard, create_app
 from waypoint.schema import validator
 
 
@@ -180,3 +184,94 @@ def test_internal_errors_log_the_type_only(server, store, tokens, capfd, caplog)
     err = capfd.readouterr().err
     assert "hunter2" not in caplog.text + err
     assert "Traceback" not in caplog.text + err
+
+
+# ---------------------------------------------------------------- query parameters, bodies, startup
+def test_query_parameters_given_twice_or_not_true_or_false(server, tokens):
+    for query, field in (("owner=agent-a&owner=agent-b", "owner"), ("late=maybe", "late"), ("late=", "late")):
+        status, out, _ = server("GET", f"/v1/items?{query}", tokens["pages"])
+        assert (status, out["error"]["code"], out["error"]["field"]) == (400, "invalid", field), query
+
+
+def test_true_and_false_filters(server, store, tokens, mk):
+    late = mk("agent-a", "Late", due_at="2026-03-10T09:00:00Z")
+    fine = mk("agent-a", "Fine")
+    for value, expected in (("true", late), ("1", late), ("false", fine), ("0", fine)):
+        status, out, _ = server("GET", f"/v1/items?late={value}", tokens["pages"])
+        assert status == 200 and [i["id"] for i in out["items"]] == [expected["id"]], value
+
+
+def test_state_all_lists_closed_items_too(server, store, tokens, mk, who):
+    done, still_open = mk("agent-a", "Done"), mk("agent-a", "Open")
+    store.patch_item(who("agent-a"), done["id"], {"state": "done"})
+
+    def listed(query):
+        status, out, _ = server("GET", f"/v1/items{query}", tokens["pages"])
+        assert status == 200
+        return [i["id"] for i in out["items"]]
+
+    assert listed("") == [still_open["id"]]
+    assert listed("?state=all") == [done["id"], still_open["id"]]
+    assert server("GET", "/v1/items?state=,", tokens["pages"])[0] == 400  # no state at all is not "all"
+
+
+def test_a_large_body_without_a_length_is_refused(server, store, tokens, tracks):
+    """A chunked body names no length up front, so it is counted as it arrives."""
+    import http.client
+
+    conn = http.client.HTTPConnection(server.base.removeprefix("http://"), timeout=10)
+    try:
+        # just over the limit, in two chunks that are each under it
+        chunks = [b'{"note": "' + b"x" * 40_000, b"x" * 26_000 + b'"}']
+        conn.request("POST", "/v1/items", body=iter(chunks), encode_chunked=True,
+                     headers={"Authorization": f"Bearer {tokens['agent-a']}", "Transfer-Encoding": "chunked"})
+        resp = conn.getresponse()
+        assert resp.status == 400
+        assert json.loads(resp.read())["error"]["message"] == "body: too large"
+    finally:
+        conn.close()
+    assert store.items() == []
+
+
+def test_a_failing_first_pass_does_not_keep_the_app_from_serving(store, caplog):
+    from waypoint.scheduler import Scheduler
+
+    store.settings.pass_seconds = 0
+    sched = Scheduler(store)
+    calls = []
+
+    def run_pass():
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("value from an item: hunter2")
+
+    sched.run_pass = run_pass
+    app = create_app(store, scheduler=sched)
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            for _ in range(200):  # the loop goes on with the next pass
+                if len(calls) > 1:
+                    break
+                await asyncio.sleep(0.02)
+
+    asyncio.run(run())
+    assert len(calls) > 1
+    assert "first scheduler pass failed: ValueError" in caplog.text and "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize("kind, raised", [("lifespan", True), ("http", False)])
+def test_only_a_requests_error_is_swallowed(kind, raised):
+    """An error while starting up must reach the server, or it would serve a broken app."""
+
+    async def broken(scope, receive, send):
+        raise RuntimeError("no")
+
+    async def run():
+        await ErrorGuard(broken)({"type": kind, "method": "GET", "path": "/"}, None, None)
+
+    if raised:
+        with pytest.raises(RuntimeError):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
