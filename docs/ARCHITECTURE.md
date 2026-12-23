@@ -168,15 +168,26 @@ is settled. An adapter answers one of:
 - cleared: the adapter removed its own line, which wasn't taken; tried again after a minute.
 
 A message is confirmed `undeliverable`, and Waypoint tells the coordinator, when its recipient could
-not be reached for 30 minutes, or 4 hours after its first hand-out at the latest. The 30 minutes
-start at the first hand-out, or, if the recipient was busy since, when it stopped being busy. After
-a restart the first hand-out is estimated from `attempt` and the lease. Waypoint being down means
-back-off (1, 2, 4 … 60 seconds); a host that slept just carries on.
+not be reached for 30 minutes, or 4 hours after this run's first try at the latest. The 30 minutes
+start when the recipient was first found blocked (idle, but nothing could be typed), and start over
+whenever it is busy again. Both count from this run's first try, not from the first hand-out: a new
+run doesn't know whether the recipient was busy before. After the host slept (the wall clock moved
+while the monotonic clock didn't) they start over too, so time asleep isn't time blocked.
+
+A held message that the server stops handing out (it hands an unconfirmed one out again after every
+lease) was withdrawn. After two leases without it, over at least three fetches that worked and weren't
+full, the deliverer drops it, neither typing nor confirming it; never while its line is still being
+checked (pending). Waypoint being down means back-off (1, 2, 4 … 60 seconds).
 
 ### The tmux adapter
 
 It types a message into the recipient's pane, but only into an empty input box, and then checks that
 the session took it. Text it didn't type is never touched.
+
+**Finding the pane.** The configured target is resolved with exact names: `main` becomes `=main:` for
+pane commands and `=main` for `has-session`, and a window name `build` becomes `=build`. tmux would
+otherwise take a name as the start of a longer one, so with `main` not running a message would land in
+`main-2`. Pane, window and session ids (`%3`, `@1`, `$0`) are used as they are.
 
 **Finding the input box.** The adapter captures the pane with its colours (`capture-pane -p -e`). The
 input box is what lies between the last two horizontal rules; a rule may carry a short label, such as

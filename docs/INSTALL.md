@@ -310,6 +310,11 @@ At the first start the watcher takes the mailbox as it is (no item for mail alre
 item. A mail server that is down or refuses the login is retried with growing pauses (up to 15
 minutes), never a crash. For a second mailbox, copy the unit under another name with its own config;
 the default state file is one per mailbox, so leave `[state] file` out (or give each config its own).
+Give each config its own `[item] title` too when both go to the same owner and track: a watcher takes
+an open item with its title as its own, so two watchers with one title would hide each other's mail.
+A state file that can't be read (permissions, a disk not there) stops the watcher with status 1, so
+systemd tries again; one that isn't in the expected form is kept beside as `.bad` and a new baseline is
+taken.
 
 ## Upgrading and rolling back
 

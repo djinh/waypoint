@@ -66,7 +66,7 @@ name is the recipient's client name.
 | Key | Adapter | Default | What it does |
 | --- | --- | --- | --- |
 | `adapter` | all | required | `tmux`, `push` or `webhook`. |
-| `target` | tmux | required | The tmux target: session, window or pane (e.g. `main`, `agents:2.0`). |
+| `target` | tmux | required | The tmux target: session, window or pane (e.g. `main`, `agents:2.0`, or a pane id such as `%3`). The session name must match exactly: `main` never reaches a session called `main-2`. |
 | `socket` | tmux | the default server | A socket name (`tmux -L NAME`), or a socket file path starting with `/` (`tmux -S PATH`; Unix limits such paths to about 100 bytes). |
 | `prefix` | tmux | `[waypoint].prefix` | Per-recipient prefix. |
 | `message` | tmux | `[waypoint].message` | `"full"` or `"ref"` for this recipient. Refused on other adapters. |
