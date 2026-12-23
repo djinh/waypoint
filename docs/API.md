@@ -353,7 +353,9 @@ Returns the messages that fell due, are not confirmed, and are not under an unex
 handed out, or handed out more than `lease_seconds` ago), oldest `fell_due_at` first. If there
 are none, Waypoint holds the request for up to `wait` seconds (0–60, default 60) and answers as soon
 as a message falls due, or with `"deliveries": []` at the end. The deliverer asks again straight
-away. A message exists only from the moment it falls due: nothing is queued ahead of time.
+away. A message exists only from the moment it falls due: nothing is queued ahead of time. A
+request whose client has gone away stops waiting and is handed nothing. `HEAD` is refused (`405`)
+here and on `/v1/events`.
 
 **At least once.** A message handed out and not confirmed within `lease_seconds` is handed out
 again, with `attempt` increased and the same `id`. A deliverer keeps the ids it is working on and
