@@ -150,8 +150,12 @@ def backup(store: Store, directory: str | Path) -> tuple[Path, Path]:
     tmp_json = d / f".waypoint-{day}.json.tmp"
     tmp_json.unlink(missing_ok=True)
     fd = os.open(tmp_json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(export, f, indent=1, ensure_ascii=False)
+    try:
+        text = json.dumps(export, indent=1, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:  # an unpaired surrogate stored before the API refused it: escape it
+        text = json.dumps(export, indent=1, ensure_ascii=True).encode("ascii")
+    with os.fdopen(fd, "wb") as f:
+        f.write(text)
     os.replace(tmp_json, json_path)
     return db_path, json_path
 

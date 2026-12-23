@@ -110,6 +110,13 @@ def test_backup(store, tokens, tracks, mk, tmp_path):
     assert monitor.backup(store, tmp_path / "backup") == (db_path, json_path)  # same day: replaced
 
 
+def test_backup_json_export_survives_an_unpaired_surrogate(store, tracks, mk, tmp_path):
+    mk("agent-a", "Old item", links=[{"url": "https://e.org/", "label": "\ud800"}])
+    _, json_path = monitor.backup(store, tmp_path / "backup")
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    assert data["items"][0]["links"][0]["label"] == "\ud800"
+
+
 def test_backup_command(tmp_path, capsys):
     cfgp = tmp_path / "c.toml"
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n')

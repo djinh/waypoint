@@ -298,3 +298,49 @@ def test_only_a_requests_error_is_swallowed(kind, raised):
             asyncio.run(run())
     else:
         asyncio.run(run())
+
+
+def test_text_must_be_valid_unicode(server, store, tokens, tracks):
+    # "\ud800" is half of a surrogate pair: valid as a JSON escape, but not text UTF-8 can carry
+    cases = [
+        b'{"track": "release", "title": "x", "kind": "task", "links": [{"url": "https://e.org/", "label": "\\ud800"}]}',
+        b'{"track": "release", "title": "x", "kind": "task", "links": [{"url": "https://e.org/\\udfff"}]}',
+        b'{"track": "release", "title": "x", "kind": "decision", "owner": "alice", "question": {"text": "a\\ud83d"}}',
+        b'{"track": "release", "title": "x", "kind": "task", "\\ud800": 1}',
+    ]
+    for raw in cases:
+        status, out, _ = server("POST", "/v1/items", tokens["agent-a"], raw=raw)
+        assert status == 400 and out["error"]["code"] == "invalid" and "Unicode" in out["error"]["message"], raw
+    assert server("GET", "/v1/items?state=all", tokens["pages"])[1]["items"] == []  # nothing stored
+    # a whole pair is an ordinary character
+    status, item, _ = server("POST", "/v1/items", tokens["agent-a"],
+                             raw=b'{"track": "release", "title": "x", "kind": "task", "note": "ok \\ud83d\\ude00"}')
+    assert status == 201 and item["note"] == "ok \U0001F600"
+
+
+def test_a_stored_unpaired_surrogate_does_not_break_reads(server, store, tokens, mk):
+    # stored before the API refused it: answers still go out, with the value as a JSON escape
+    item = mk("agent-a", "Old item", links=[{"url": "https://e.org/", "label": "\ud800"}])
+    status, listed, _ = server("GET", "/v1/items", tokens["pages"])
+    assert status == 200 and listed["items"][0]["links"][0]["label"] == "\ud800"
+    status, detail, _ = server("GET", f"/v1/items/{item['id']}", tokens["pages"])
+    assert status == 200
+    assert server("GET", "/v1/views/timeline", tokens["pages"])[0] == 200
+
+
+def test_deeply_nested_json_is_refused(server, tokens, tracks):
+    raw = b'{"note": ' + b"[" * 20_000 + b"]" * 20_000 + b"}"
+    status, out, _ = server("POST", "/v1/items", tokens["agent-a"], raw=raw)
+    assert status == 400 and out["error"]["code"] == "invalid"
+
+
+def test_times_before_the_year_1000_keep_four_digits(server, store, tokens, tracks):
+    status, item, _ = server("POST", "/v1/items", tokens["agent-a"], {
+        "track": "release", "title": "Odd wake", "kind": "task", "wake_at": "0001-01-01T00:00:00Z"})
+    assert status == 201 and item["wake_at"] == "0001-01-01T00:00:00Z"
+    status, got, _ = server("GET", f"/v1/items/{item['id']}", tokens["pages"])
+    assert status == 200 and got["wake_at"] == "0001-01-01T00:00:00Z"
+    # compared as text, a year 999 time is in the past, as it should be
+    status, out, _ = server("PATCH", f"/v1/items/{item['id']}", tokens["agent-a"],
+                            {"state": "running", "running_until": "0999-01-01T00:00:00Z"})
+    assert status == 400 and out["error"]["field"] == "running_until", out

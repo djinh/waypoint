@@ -21,9 +21,12 @@ def parse_ts(value: str) -> datetime:
 
 
 def fmt(dt: datetime | None) -> str | None:
+    """The stored and sent form: UTC, seconds, Z. The year always has four digits (strftime's %Y
+    doesn't pad years before 1000 on every platform), so stored times parse back and compare as text."""
     if dt is None:
         return None
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    u = dt.astimezone(timezone.utc)
+    return f"{u.year:04d}-{u.month:02d}-{u.day:02d}T{u.hour:02d}:{u.minute:02d}:{u.second:02d}Z"
 
 
 def norm_ts(value: str | None) -> str | None:
