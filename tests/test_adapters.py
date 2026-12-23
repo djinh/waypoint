@@ -144,11 +144,11 @@ def test_tmux_types_into_an_empty_box():
     fake = FakeTmux([SUGGESTION])
     adapter = TmuxAdapter("main", socket="agents-test", run=fake)
     assert adapter.deliver(DELIVERY) == DELIVERED
-    assert fake.calls[0] == ["tmux", "-L", "agents-test", "display-message", "-p", "-t", "main", "#{pane_in_mode}"]
-    assert fake.calls[1] == ["tmux", "-L", "agents-test", "capture-pane", "-p", "-e", "-t", "main"]
+    assert fake.calls[0] == ["tmux", "-L", "agents-test", "display-message", "-p", "-t", "=main:", "#{pane_in_mode}"]
+    assert fake.calls[1] == ["tmux", "-L", "agents-test", "capture-pane", "-p", "-e", "-t", "=main:"]
     assert fake.sent() == [
-        ["tmux", "-L", "agents-test", "send-keys", "-t", "main", "-l", "--", "[waypoint] Reminder: W-1 (soak) next line"],
-        ["tmux", "-L", "agents-test", "send-keys", "-t", "main", "Enter"],
+        ["tmux", "-L", "agents-test", "send-keys", "-t", "=main:", "-l", "--", "[waypoint] Reminder: W-1 (soak) next line"],
+        ["tmux", "-L", "agents-test", "send-keys", "-t", "=main:", "Enter"],
     ]
 
 
@@ -1536,7 +1536,7 @@ def test_only_exactly_our_late_line_is_cleared_during_the_grace(screen):
 # ---------------------------------------------------------------------- a missing session
 
 
-@pytest.mark.parametrize("target,session", [("main:@0.%0", "main"), ("main", "main")])
+@pytest.mark.parametrize("target,session", [("main:@0.%0", "=main"), ("main", "=main"), ("%3", "%3")])
 def test_missing_session_is_undeliverable_after_gone(target, session):
     now = [1000.0]
     fake = FakeTmux([EMPTY], codes={"display-message": 1, "has-session": 1})
@@ -1650,7 +1650,7 @@ def test_missing_session_reason_and_log_never_name_target_or_socket(caplog):
     for secret in ("main:@0.%0", "main", "/tmp/x/sock"):
         assert secret not in got.reason
         assert secret not in caplog.text
-    assert ["tmux", "-S", "/tmp/x/sock", "has-session", "-t", "main"] in fake.calls
+    assert ["tmux", "-S", "/tmp/x/sock", "has-session", "-t", "=main"] in fake.calls
 
 
 def test_tidy_with_failing_display_message_is_unchanged(caplog):
@@ -1684,7 +1684,7 @@ def test_empty_display_message_with_missing_session_is_undeliverable_after_gone(
     now[0] += 1
     got = adapter.deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
-    assert ["tmux", "-L", "agents-test", "has-session", "-t", "main"] in fake.calls
+    assert ["tmux", "-L", "agents-test", "has-session", "-t", "=main"] in fake.calls
     assert fake.sent() == []
 
 
@@ -1735,3 +1735,41 @@ def test_missing_timer_starts_over_after_a_quiet_gap():
     now[0] += 1
     got = adapter.deliver(DELIVERY)
     assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+
+
+
+@pytest.mark.parametrize("target,pane,session", [
+    ("agent", "=agent:", "=agent"),
+    ("agent:1.2", "=agent:1.2", "=agent"),
+    ("two:build", "=two:=build", "=two"),
+    ("two:build.1", "=two:=build.1", "=two"),
+    ("two:@4", "=two:@4", "=two"),
+    ("two:!", "=two:!", "=two"),
+    ("main:@0.%0", "=main:@0.%0", "=main"),
+    ("%3", "%3", "%3"),
+    ("@1", "@1", "@1"),
+    ("=agent:", "=agent:", "=agent"),
+])
+def test_tmux_targets_match_the_session_name_exactly(target, pane, session):
+    from waypoint.adapters import exact_targets
+    assert exact_targets(target) == (pane, session)
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+def test_a_missing_session_is_not_matched_by_prefix(tmp_path):
+    # only "agent-two" runs: a message for "agent" must not land there
+    sock = str(tmp_path / "sock")
+    subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "agent-two", "-x", "80", "-y", "24", "cat"],
+                   check=True, timeout=10)
+    try:
+        now = [1000.0]
+        adapter = TmuxAdapter("agent", socket=sock, clock=lambda: now[0])
+        assert adapter.deliver(DELIVERY) == RETRY
+        now[0] += TmuxAdapter.GONE
+        got = adapter.deliver(DELIVERY)
+        assert isinstance(got, Undeliverable) and got.reason == "recipient session not running"
+        cap = subprocess.run(["tmux", "-S", sock, "capture-pane", "-p", "-t", "=agent-two:"],
+                             capture_output=True, text=True, timeout=10).stdout
+        assert "[waypoint]" not in cap
+    finally:
+        subprocess.run(["tmux", "-S", sock, "kill-server"], timeout=10, capture_output=True)
