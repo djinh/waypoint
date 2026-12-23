@@ -165,7 +165,7 @@ def parser() -> argparse.ArgumentParser:
     put.add_argument("--title", required=True)
     put.add_argument("--lead")
     put.add_argument("--note")
-    put.add_argument("--order", type=int, default=0)
+    put.add_argument("--order", type=int, default=None)
     put.add_argument("--archived", action=argparse.BooleanOptionalAction, default=None,
                      help="archive or unarchive it (default: as it is)")
 
@@ -355,13 +355,18 @@ def run(args, out, err=None) -> int:
         show(got, "\n".join(f"{t['id']}: {t['title']} (lead {t['lead'] or '-'})" + (" [archived]" if t["archived"] else "")
                             for t in got["tracks"]) or "No tracks.")
     elif args.cmd == "track":
-        archived = args.archived
-        if archived is None:  # a PUT replaces the track: keep its archived state unless told
-            known = {t["id"]: t for t in api("GET", "/v1/tracks", query={"archived": "true"})["tracks"]}
-            archived = bool(known.get(args.id, {}).get("archived", False))
-        body = {"title": args.title, "lead": args.lead, "note": args.note, "order": args.order,
-                "archived": archived}
-        t = api("PUT", f"/v1/tracks/{client_name(args.id)}", body)
+        tid = client_name(args.id)
+        # a PUT replaces the track: keep fields not given on the command line
+        known = {t["id"]: t for t in api("GET", "/v1/tracks", query={"archived": "true"})["tracks"]}
+        cur = known.get(tid, {})
+        body = {
+            "title": args.title,
+            "lead": cur.get("lead") if args.lead is None else (args.lead or None),
+            "note": cur.get("note") if args.note is None else (args.note or None),
+            "order": cur.get("order", 0) if args.order is None else args.order,
+            "archived": bool(cur.get("archived", False)) if args.archived is None else args.archived,
+        }
+        t = api("PUT", f"/v1/tracks/{tid}", body)
         show(t, f"{t['id']}: {t['title']}")
     elif args.cmd == "client":
         return run_client(args, api, show, err)
