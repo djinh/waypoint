@@ -9,6 +9,7 @@ URLs. Pane addresses, push URLs and webhook URLs come only from the deliverer's 
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
@@ -627,19 +628,31 @@ class TmuxAdapter:
 
 # ---------------------------------------------------------------------- HTTP adapters
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirected POST would be followed as a GET without the message (301-303), and a 200 at the
+    end would count as delivered while nothing arrived. A 3xx comes back as an error instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_POST_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post(url: str, data: bytes, headers: dict, timeout: float):
     req = urllib.request.Request(url, data=data, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read(65536)  # the answer's body doesn't matter; never read an endless one
-            return DELIVERED
+        with _POST_OPENER.open(req, timeout=timeout):
+            return DELIVERED  # the status decides; the answer's body is never read
     except urllib.error.HTTPError as e:
+        if 300 <= e.code < 400:
+            return Undeliverable(f"the endpoint redirects (HTTP {e.code}); give its final URL")
         if 400 <= e.code < 500 and e.code not in (408, 429):
             return Undeliverable(f"the endpoint refused it (HTTP {e.code})")
         return RETRY
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         return RETRY
 
 

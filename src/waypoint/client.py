@@ -7,6 +7,7 @@ token can't be sent on to another address.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -48,6 +49,8 @@ def read_token(path: str) -> str:
         token = f.read().strip()
     if not token:
         raise ValueError("the token file is empty")
+    if not all("!" <= ch <= "~" for ch in token):  # never quote it: it would land in logs
+        raise ValueError("the token file must hold just the token, on one line (visible ASCII, no spaces)")
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
         print(f"waypoint: warning: the token file {path} can be read by other users; "
               f"make it private (chmod 600)", file=sys.stderr)
@@ -62,7 +65,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No proxy either, whatever the environment says (http_proxy and the like): the token goes to
+# Waypoint's own URL and nowhere else.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
 class WaypointClient:
@@ -95,8 +100,8 @@ class WaypointClient:
                 raise ApiFailure(200, "invalid", f"the answer is larger than {MAX_ANSWER >> 20} MiB; narrow the request")
         except urllib.error.HTTPError as e:
             raise self._failure(e) from None
-        except (urllib.error.URLError, OSError, socket.timeout):
-            raise Unavailable() from None
+        except (urllib.error.URLError, OSError, socket.timeout, http.client.HTTPException):
+            raise Unavailable() from None  # HTTPException: an answer that isn't HTTP at all
         try:
             return json.loads(payload) if payload else None
         except ValueError:
