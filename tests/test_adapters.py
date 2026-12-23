@@ -337,6 +337,13 @@ class Target:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 target.requests.append((dict(self.headers), body))
                 self.send_response(target.status)
+                if 300 <= target.status < 400:
+                    self.send_header("Location", "/final")
+                self.end_headers()
+
+            def do_GET(self):  # where a redirect would lead: answers 200 to anything
+                target.requests.append(({"method": "GET"}, b""))
+                self.send_response(200)
                 self.end_headers()
 
             def log_message(self, *a):
@@ -372,6 +379,16 @@ def test_webhook_sends_the_delivery(target):
     headers, body = target.requests[0]
     assert json.loads(body) == {"delivery": DELIVERY}
     assert headers["Content-Type"] == "application/json"
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("adapter", [PushAdapter, WebhookAdapter])
+def test_a_redirect_is_undeliverable_not_delivered(target, status, adapter):
+    # following it would turn the POST into a GET without the message and count a 200 as delivered
+    target.status = status
+    got = adapter(target.url).deliver(DELIVERY)
+    assert isinstance(got, Undeliverable) and got.reason.startswith(f"the endpoint redirects (HTTP {status})")
+    assert len(target.requests) == 1  # never followed
 
 
 @pytest.mark.parametrize("status,result", [(500, RETRY), (503, RETRY), (429, RETRY), (404, "undeliverable")])
