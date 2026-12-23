@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from waypoint import monitor, server as daemon
+from waypoint.db import connect
 from waypoint.deliveries import Deliveries
 from waypoint.scheduler import Scheduler
 from waypoint.schema import validator
@@ -143,9 +144,73 @@ def test_backup_json_export_has_the_recurrences_and_their_history(store, tracks,
 
 def test_backup_command(tmp_path, capsys):
     cfgp = tmp_path / "c.toml"
+    connect(tmp_path / "w.db").close()  # backup needs a database that exists
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n')
     assert daemon.main(["--config", str(cfgp), "backup", str(tmp_path / "b")]) == 0
     assert "wrote waypoint-" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["missing", "empty"])
+def test_backup_of_a_missing_database_fails_and_prunes_nothing(tmp_path, capsys, state):
+    # a mistyped path or a lost disk must not give an empty backup, exit 0, and old good ones pruned
+    db = tmp_path / "w.db"
+    if state == "empty":
+        db.write_bytes(b"")
+    cfgp = tmp_path / "c.toml"
+    cfgp.write_text(f'[store]\ndatabase = "{db}"\n')
+    backups(tmp_path / "b", "20260101")
+    assert daemon.main(["--config", str(cfgp), "backup", str(tmp_path / "b"), "--keep-days", "1"]) == 1
+    assert "missing or empty" in capsys.readouterr().err
+    assert db.exists() == (state == "empty") and (state == "missing" or db.stat().st_size == 0)
+    assert sorted(f.name for f in (tmp_path / "b").iterdir()) == ["waypoint-20260101.db", "waypoint-20260101.json"]
+
+
+@pytest.mark.parametrize("damaged_page", [5, 10, 20, 30, 45, 60])
+def test_a_damaged_database_never_replaces_the_days_good_backup(tmp_path, capsys, damaged_page):
+    from datetime import date
+    db = tmp_path / "w.db"
+    conn = connect(db)
+    conn.execute("CREATE TABLE filler (x TEXT)")
+    conn.executemany("INSERT INTO filler VALUES (?)", [("y" * 500,) for _ in range(600)])
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    page = 4096
+    with open(db, "r+b") as f:  # damage one page of the filler table
+        f.seek(page * damaged_page)
+        f.write(b"\xff" * page)
+    cfgp = tmp_path / "c.toml"
+    cfgp.write_text(f'[store]\ndatabase = "{db}"\n')
+    b = tmp_path / "b"
+    today = date.today().strftime("%Y%m%d")
+    backups(b, today)  # that day's good pair
+    assert daemon.main(["--config", str(cfgp), "backup", str(b)]) == 1
+    assert "DatabaseError" in capsys.readouterr().err
+    assert sorted(f.name for f in b.iterdir()) == [f"waypoint-{today}.db", f"waypoint-{today}.json"]
+    assert all(f.read_text() == "x" for f in b.iterdir())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may enter any folder")
+def test_backup_of_an_unreachable_database_fails_cleanly(tmp_path, capsys):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    connect(locked / "w.db").close()
+    cfgp = tmp_path / "c.toml"
+    cfgp.write_text(f'[store]\ndatabase = "{locked / "w.db"}"\n')
+    os.chmod(locked, 0)
+    try:
+        assert daemon.main(["--config", str(cfgp), "backup", str(tmp_path / "b")]) == 1
+        assert "can't be reached" in capsys.readouterr().err
+    finally:
+        os.chmod(locked, 0o700)
+
+
+def test_backup_of_a_corrupt_database_fails_cleanly(tmp_path, capsys):
+    db = tmp_path / "w.db"
+    db.write_bytes(b"this is not a database" * 100)
+    cfgp = tmp_path / "c.toml"
+    cfgp.write_text(f'[store]\ndatabase = "{db}"\n')
+    assert daemon.main(["--config", str(cfgp), "backup", str(tmp_path / "b")]) == 1
+    assert "DatabaseError" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- keeping N days of backups
@@ -253,6 +318,7 @@ def days_ago(n):
 
 def test_backup_command_keeps_everything_by_default(tmp_path, capsys):
     cfgp = tmp_path / "c.toml"
+    connect(tmp_path / "w.db").close()  # backup needs a database that exists
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n')
     backups(tmp_path / "b", days_ago(400))
     assert daemon.main(["--config", str(cfgp), "backup", str(tmp_path / "b")]) == 0
@@ -262,6 +328,7 @@ def test_backup_command_keeps_everything_by_default(tmp_path, capsys):
 
 def test_backup_command_with_keep_days_from_the_config_and_the_option(tmp_path, capsys):
     cfgp = tmp_path / "c.toml"
+    connect(tmp_path / "w.db").close()  # backup needs a database that exists
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n[backup]\nkeep_days = 30\n')
     b = tmp_path / "b"
     backups(b, days_ago(45), days_ago(10))
@@ -278,6 +345,7 @@ def test_backup_command_with_keep_days_from_the_config_and_the_option(tmp_path, 
 
 def test_a_failed_backup_removes_nothing(tmp_path, monkeypatch, capsys):
     cfgp = tmp_path / "c.toml"
+    connect(tmp_path / "w.db").close()  # backup needs a database that exists
     cfgp.write_text(f'[store]\ndatabase = "{tmp_path / "w.db"}"\n[backup]\nkeep_days = 1\n')
     b = tmp_path / "b"
     backups(b, days_ago(45))

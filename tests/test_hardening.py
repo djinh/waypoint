@@ -298,3 +298,67 @@ def test_an_issue_link_with_a_unicode_space_is_refused(server, tokens, tracks, s
 def test_ecma_digits_are_ascii():
     from waypoint import schema
     assert schema.ecma(r"^\d{2}$").search("12") and not schema.ecma(r"^\d{2}$").search("١٢")
+
+
+def test_a_when_at_the_edge_of_the_calendar_is_refused(tmp_path):
+    """Its hour in the deployment's zone would be outside the years 1 to 9999."""
+    for i, (tz, start) in enumerate([("Asia/Kathmandu", "9999-12-31T23:59:59Z"),
+                                     ("America/New_York", "0001-01-01T00:00:00Z")]):
+        st = Store(connect(tmp_path / f"{i}.db"), settings=Settings(tz=tz))
+        try:
+            st.add_client("agent-a", "agent")
+            a = Client("agent-a", "agent")
+            st.put_track(a, "release", {"title": "Release"})
+            with pytest.raises(ApiError) as e:
+                st.create_item(a, {"track": "release", "title": "x", "kind": "event",
+                                   "when": {"start": start, "precision": "hour"}})
+            assert (e.value.code, e.value.field) == ("invalid", "when")
+        finally:
+            st.conn.close()
+
+
+@pytest.mark.parametrize("order, status", [(2**63 - 1, 200), (-2**63, 200), (2**63, 400), (-2**63 - 1, 400)])
+def test_a_track_order_the_database_cannot_hold_is_refused(server, tokens, order, status):
+    st, out, _ = server("PUT", "/v1/tracks/t", tokens["agent-a"], {"title": "T", "order": order})
+    assert st == status and (out["order"] == order if st == 200 else out["error"]["field"] == "order")
+
+
+def test_a_trailing_slash_is_not_redirected(server, tokens):
+    st, out, headers = server("GET", "/v1/items/", tokens["pages"])
+    assert st == 404 and out["error"]["code"] == "not_found" and "location" not in headers
+
+
+@pytest.mark.parametrize("name", ["host-1", "pages"])
+def test_the_role_is_checked_before_a_recurrence_is_looked_up(server, tokens, tracks, name):
+    """A client that may not write gets the same answer whether the recurrence exists or not."""
+    schedule = {"title": "Daily", "track": "release", "schedule": {"daily": "09:00"}}
+    assert server("POST", "/v1/recurrences", tokens["agent-a"], schedule)[0] == 201
+    got = [server(method, f"/v1/recurrences/{rid}{tail}", tokens[name], body)[:2]
+           for rid in ("R-1", "R-99")
+           for method, tail, body in (("PATCH", "", {"title": "x"}), ("POST", "/checkin", {"result": "ok"}))]
+    assert [st for st, _ in got] == [403] * 4 and got[:2] == got[2:]
+    assert server("POST", "/v1/recurrences", tokens[name], schedule)[0] == 403
+
+
+def test_a_time_the_zone_cannot_show_does_not_stop_the_scheduler(tmp_path):
+    """The first hours of year 1 don't exist west of UTC; such a time is shown in UTC instead."""
+    from waypoint.scheduler import Scheduler
+
+    st = Store(connect(tmp_path / "w.db"), FakeClock(T0), Settings(tz="America/New_York"))
+    try:
+        for name, role in (("agent-a", "agent"), ("agent-b", "agent"), ("host-1", "deliverer")):
+            st.add_client(name, role)
+        for name in ("agent-a", "agent-b"):
+            st.route(name, "host-1")
+        a = Client("agent-a", "agent")
+        st.put_track(a, "release", {"title": "Release"})
+        edge = "0001-01-01T00:00:00Z"
+        st.create_item(a, {"track": "release", "title": "Edge", "kind": "task", "due_at": edge, "wake_at": edge})
+        st.create_item(Client("agent-b", "agent"), {"track": "release", "title": "Other", "kind": "task",
+                                                    "wake_at": "2026-03-10T09:30:00Z"})
+        Scheduler(st).run_pass()
+        got = Deliveries.of(st).fetch(Client("host-1", "deliverer"))
+        assert {(d["recipient"], d["kind"]) for d in got} == {("agent-a", "wake"), ("agent-a", "nudge"),
+                                                             ("agent-b", "wake")}
+    finally:
+        st.conn.close()

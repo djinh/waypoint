@@ -200,6 +200,9 @@ Production release of 2.4 (builder)
               "summary": "Production release of 2.4 (builder)", "links": []}}
 ```
 
+For both, give the endpoint's final URL: a redirect (any 3xx) is reported as undeliverable, because a
+redirected POST would arrive without its message.
+
 An endpoint that answers 2xx has it; 4xx (except 408 and 429) makes it undeliverable at once; other
 failures are retried, and after 30 minutes (4 hours while a tmux session is busy) the message is
 reported undeliverable and the coordinator is told.

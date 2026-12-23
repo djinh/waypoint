@@ -19,6 +19,7 @@ import os
 import socket
 import sqlite3
 import sys
+from pathlib import Path
 
 from . import __version__
 from .config import ConfigError, check_clients, load
@@ -188,10 +189,27 @@ def main(argv: list[str] | None = None) -> int:
     if keep_days is not None and not 1 <= keep_days <= 3650:
         print("waypointd: --keep-days: a whole number from 1 to 3650", file=sys.stderr)
         return 2
+    if args.cmd == "backup" and str(cfg.database) != ":memory:":
+        # never back up (and then prune for) a database that isn't there: connect() would create an
+        # empty one, and the nightly job would "work" while the good backups aged out
+        db = Path(cfg.database)
+        try:
+            missing = not db.is_file() or db.stat().st_size == 0
+        except OSError as e:  # e.g. no permission to enter its folder
+            print(f"waypointd: backup: the database {cfg.database} can't be reached ({e.strerror}); "
+                  "nothing backed up", file=sys.stderr)
+            return 1
+        if missing:
+            print(f"waypointd: backup: the database {cfg.database} is missing or empty; nothing backed up",
+                  file=sys.stderr)
+            return 1
     try:
         store = Store(connect(cfg.database, migrate_schema=False), settings=cfg.settings)
     except SchemaMismatch as e:
         print(f"waypointd: {e}", file=sys.stderr)
+        return 1
+    except sqlite3.Error as e:
+        print(f"waypointd: the database can't be opened ({type(e).__name__})", file=sys.stderr)
         return 1
     if args.cmd == "backup":
         from .monitor import backup, prune_backups
@@ -199,6 +217,9 @@ def main(argv: list[str] | None = None) -> int:
             db_path, json_path = backup(store, args.dir)
         except OSError as e:
             print(f"waypointd: backup: {e.strerror}", file=sys.stderr)
+            return 1
+        except sqlite3.Error as e:  # corrupt or locked: nothing written, nothing pruned
+            print(f"waypointd: backup: the database can't be read ({type(e).__name__})", file=sys.stderr)
             return 1
         print(f"waypointd: wrote {db_path.name} and {json_path.name}")
         keep = keep_days if keep_days is not None else cfg.backup_keep_days

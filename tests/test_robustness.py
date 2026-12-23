@@ -96,6 +96,78 @@ def test_a_token_file_others_can_read_works_with_a_warning(tmp_path, capsys):
     assert "can be read by other users" in captured.err and captured.out == ""
 
 
+def test_a_token_file_must_hold_one_line(tmp_path):
+    p = tmp_path / "t.token"
+    os.chmod(tmp_path, 0o700)
+    for text in ("QQQQ\nZZZZ\n", "QQQQ ZZZZ\n", "QQQQ\u00e9\n"):
+        p.write_text(text, encoding="utf-8")
+        os.chmod(p, 0o600)
+        with pytest.raises(ValueError) as e:
+            read_token(str(p))
+        assert "one line" in str(e.value) and "QQQQ" not in str(e.value) and "ZZZZ" not in str(e.value)
+
+
+def test_the_client_never_uses_a_proxy(monkeypatch):
+    import http.server
+    import importlib.util
+    import threading
+
+    import waypoint.client
+
+    seen = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(502)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    proxy = http.server.HTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        for var in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(var, f"http://127.0.0.1:{proxy.server_port}")
+        for var in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(var, raising=False)
+        # a private copy of the module, built with this environment (the opener is made at import);
+        # the real module stays as it is for the other tests
+        spec = importlib.util.spec_from_file_location("waypoint_client_copy", waypoint.client.__file__)
+        copy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(copy)
+        c = copy.WaypointClient("http://127.0.0.1:9", "secret-token")  # nothing listens on 9
+        with pytest.raises(copy.Unavailable):
+            c.request("GET", "/v1/items")
+        assert seen == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+
+
+def test_an_answer_that_is_not_http_is_unavailable():
+    import socket
+    import threading
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def answer():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        conn.sendall(b"SSH-2.0-OpenSSH_9.6\r\n")
+        conn.close()
+
+    threading.Thread(target=answer, daemon=True).start()
+    from waypoint.client import Unavailable
+    c = WaypointClient(f"http://127.0.0.1:{srv.getsockname()[1]}", "t")
+    with pytest.raises(Unavailable):
+        c.request("GET", "/v1/items")
+    srv.close()
+
+
 # ---------------------------------------------------------------- database, store, local admin
 def test_a_new_database_is_private(tmp_path):
     old = os.umask(0o022)

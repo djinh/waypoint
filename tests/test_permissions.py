@@ -109,6 +109,25 @@ def test_track_writers(store, who, tracks):
     assert e.field == "lead"
 
 
+def test_an_agent_sets_running_only_on_its_own_items(store, mk, who):
+    """Also when it creates the item for someone else, or hands its own over."""
+    for extra in ({"state": "running"}, {"state": "running", "running_until": "2030-01-01T00:00:00Z"}):
+        with pytest.raises(ApiError) as e:
+            mk("agent-b", "For agent-b", caller="agent-a", **extra)
+        assert e.value.code == "forbidden"
+    assert store.items() == []
+    mine = mk("agent-a", "Mine", state="running")
+    refused(store.patch_item, who("agent-a"), mine["id"], {"owner": "agent-b", "state": "running"})
+    refused(store.patch_item, who("agent-a"), mine["id"],
+            {"owner": "agent-b", "running_until": "2030-01-01T00:00:00Z"})
+    assert store.get_item(mine["id"])["owner"] == "agent-a"
+    # one that runs already may be handed over: it stays running, on a renewed lease
+    given = store.patch_item(who("agent-a"), mine["id"], {"owner": "agent-b"})
+    assert (given["owner"], given["state"]) == ("agent-b", "running") and given["running_until"]
+    for name in ("alice", "coordinator"):  # they change anything
+        assert mk("agent-b", "For agent-b", caller=name, state="running")["state"] == "running"
+
+
 def test_creator_may_not_set_the_owners_item_running(store, mk, who):
     """Only the owner knows it is working on it; closing and next/waiting stay allowed."""
     it = mk("agent-b", "Filed for agent-b", caller="agent-a")
