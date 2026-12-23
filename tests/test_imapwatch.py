@@ -18,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1056,6 +1057,34 @@ def test_password_command_not_found_or_too_slow(tmp_path):
         imapwatch.run_password_command([str(tmp_path / "no-such-command")])
     with pytest.raises(imapwatch.PasswordUnavailable, match=r"no answer in 0\.5 s"):
         imapwatch.run_password_command(command(tmp_path, "import time; time.sleep(30)\n"), timeout=0.5)
+
+
+def test_password_command_output_is_capped_not_read_to_the_end(tmp_path):
+    # a command that never stops printing is refused as soon as it passes the limit, not at the timeout
+    endless = command(tmp_path, "import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n")
+    t0 = time.monotonic()
+    with pytest.raises(imapwatch.PasswordUnavailable, match="its output is too large") as e:
+        imapwatch.run_password_command(endless, timeout=20)
+    assert time.monotonic() - t0 < 10
+    assert "xxx" not in str(e.value)
+
+
+def test_password_command_output_limit_is_exact(tmp_path):
+    limit = imapwatch.MAX_COMMAND_OUTPUT
+    at = command(tmp_path, f"import sys; sys.stdout.write('p' + 'x' * {limit - 2} + '\\n')\n")
+    assert imapwatch.run_password_command(at) == "p" + "x" * (limit - 2)
+    over = command(tmp_path, f"import sys; sys.stdout.write('p' + 'x' * {limit - 1} + '\\n')\n")
+    with pytest.raises(imapwatch.PasswordUnavailable, match="too large"):
+        imapwatch.run_password_command(over)
+
+
+def test_password_command_that_keeps_running_after_its_answer_is_too_slow(tmp_path):
+    # it printed a line and closed its output, but never exits: refused at the timeout, and stopped
+    lingers = command(tmp_path, "import os, time\nprint('pw', flush=True)\nos.close(1)\ntime.sleep(30)\n")
+    t0 = time.monotonic()
+    with pytest.raises(imapwatch.PasswordUnavailable, match=r"no answer in 0\.5 s"):
+        imapwatch.run_password_command(lingers, timeout=0.5)
+    assert time.monotonic() - t0 < 5
 
 
 def config_with_command(tmp_path, server, cmd: list[str]) -> Path:

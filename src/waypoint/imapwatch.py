@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import selectors
 import signal
 import ssl
 import stat
@@ -231,24 +232,58 @@ def read_secret(path: str, what: str, ascii_only: bool = False) -> str:
     return value
 
 
+def _read_capped(p: subprocess.Popen, deadline: float) -> tuple[bytes | None, str | None]:
+    """(all of p's output, None) once it has closed its output and exited, or (None, the problem):
+    "large" as soon as it has printed more than MAX_COMMAND_OUTPUT bytes (no more is read), or
+    "slow" at the deadline. The caller kills p."""
+    fd = p.stdout.fileno()
+    chunks, size = [], 0
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not sel.select(left):
+                return None, "slow"
+            data = os.read(fd, MAX_COMMAND_OUTPUT + 1 - size)
+            if not data:
+                break
+            chunks.append(data)
+            size += len(data)
+            if size > MAX_COMMAND_OUTPUT:
+                return None, "large"
+    try:
+        p.wait(max(deadline - time.monotonic(), 0))
+    except subprocess.TimeoutExpired:
+        return None, "slow"
+    return b"".join(chunks), None
+
+
 def run_password_command(argv: list[str], timeout: float = PASSWORD_COMMAND_TIMEOUT) -> str:
     """The first line of what argv prints: run without a shell, stdin closed, its errors discarded.
-    Neither its output nor its error output is ever logged, printed or put in an exception."""
+    Neither its output nor its error output is ever logged, printed or put in an exception. At most
+    MAX_COMMAND_OUTPUT + 1 bytes of its output are read: a command that prints more is stopped."""
     what = f"imap.password_command ({os.path.basename(argv[0])})"
+    deadline = time.monotonic() + timeout
     try:
-        p = subprocess.run([os.path.expanduser(argv[0]), *argv[1:]], stdin=subprocess.DEVNULL,  # nosec B603
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        p = subprocess.Popen([os.path.expanduser(argv[0]), *argv[1:]], stdin=subprocess.DEVNULL,  # nosec B603
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except FileNotFoundError:
         raise PasswordUnavailable(f"{what}: command not found") from None
-    except subprocess.TimeoutExpired:
-        raise PasswordUnavailable(f"{what}: no answer in {timeout:g} s") from None
     except OSError as exc:
         raise PasswordUnavailable(f"{what}: could not run it ({type(exc).__name__})") from None
-    out = p.stdout
+    try:
+        out, problem = _read_capped(p, deadline)
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdout.close()
+        p.wait()
+    if problem == "slow":
+        raise PasswordUnavailable(f"{what}: no answer in {timeout:g} s")
+    if problem == "large":
+        raise PasswordUnavailable(f"{what}: its output is too large")
     if p.returncode != 0:
         raise PasswordUnavailable(f"{what}: exited with status {p.returncode}")
-    if len(out) > MAX_COMMAND_OUTPUT:
-        raise PasswordUnavailable(f"{what}: its output is too large")
     try:
         first = out.split(b"\n", 1)[0].rstrip(b"\r").decode("utf-8")  # pass prints more lines after it
     except UnicodeDecodeError:
