@@ -192,6 +192,23 @@ def _header_text(name: str, key: str, value) -> None:
         raise ConfigError(f"recipient {name}: {key} must be Latin-1 text (it is sent as an HTTP header)") from None
 
 
+def _text_value(where: str, value, spaces_ok: bool = False) -> str:
+    """A setting that must be non-empty text without control characters, and without spaces unless
+    spaces_ok (a path may hold them; a target or URL may not)."""
+    if (not isinstance(value, str) or not value or any(ord(c) < 32 or c == "\x7f" for c in value)
+            or (not spaces_ok and any(c.isspace() for c in value))):
+        raise ConfigError(f"{where}: text without {'control characters' if spaces_ok else 'spaces'}")
+    return value
+
+
+def _http_url(where: str, value) -> str:
+    _text_value(where, value)
+    scheme, sep, rest = value.partition("://")
+    if not sep or scheme not in ("http", "https") or not rest.split("/", 1)[0]:
+        raise ConfigError(f"{where}: an http(s) URL with a host")
+    return value
+
+
 def build_adapters(recipients: dict, prefix: str, message: str = "full") -> dict:
     if message not in MESSAGE_MODES:
         raise ConfigError('waypoint.message must be "full" or "ref"')
@@ -211,6 +228,20 @@ def build_adapters(recipients: dict, prefix: str, message: str = "full") -> dict
             raise ConfigError(f"recipient {name}: message is a tmux option")
         if rc.get("message", message) not in MESSAGE_MODES:
             raise ConfigError(f'recipient {name}: message must be "full" or "ref"')
+        if not isinstance(prefix, str) or not isinstance(rc.get("prefix", prefix), str):
+            raise ConfigError(f"recipient {name}: prefix must be text")
+        if kind == "tmux":
+            target = _text_value(f"recipient {name}: target", rc.get("target", "x"))
+            if target.isdigit():  # tmux would read it as a window index of the current session
+                raise ConfigError(f"recipient {name}: target must name a session (or a %pane id), not a number")
+            if target[0] not in "%@$=" and "." in target.split(":", 1)[0]:
+                # `main.0` used to reach a pane by tmux's loose matching; the session name is exact now
+                raise ConfigError(f'recipient {name}: target: give session, session:window or session:window.pane '
+                                  f'(e.g. "agents:2.0"), or a pane id such as "%3"')
+            if "socket" in rc:
+                _text_value(f"recipient {name}: socket", rc["socket"], spaces_ok=True)
+        if kind in ("push", "webhook") and "url" in rc:
+            _http_url(f"recipient {name}: url", rc["url"])
         try:
             if kind == "tmux":
                 out[name] = TmuxAdapter(rc["target"], socket=rc.get("socket"), prefix=rc.get("prefix", prefix),
@@ -223,8 +254,6 @@ def build_adapters(recipients: dict, prefix: str, message: str = "full") -> dict
                 raise ConfigError(f"recipient {name}: adapter must be tmux, push or webhook")
         except KeyError as e:
             raise ConfigError(f"recipient {name}: missing {e.args[0]}") from None
-        if kind in ("push", "webhook") and not str(rc["url"]).startswith(("https://", "http://")):
-            raise ConfigError(f"recipient {name}: url must be http(s)")
     return out
 
 
@@ -239,7 +268,8 @@ def load(path: str) -> tuple[WaypointClient, dict]:
         raise ConfigError(f"unknown key: waypoint.{sorted(extra)[0]}")
     if "token_file" not in wp:
         raise ConfigError("waypoint.token_file is required")
-    url = wp.get("url", "http://127.0.0.1:7130")
+    _text_value("waypoint.token_file", wp["token_file"], spaces_ok=True)
+    url = _http_url("waypoint.url", wp.get("url", "http://127.0.0.1:7130"))
     client = WaypointClient(url, read_token(wp["token_file"]), timeout=30)
     adapters = build_adapters(data.get("recipient", {}), wp.get("prefix", "[waypoint] "),
                               wp.get("message", "full"))
