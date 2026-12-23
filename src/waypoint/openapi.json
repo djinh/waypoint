@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "Waypoint API",
-  "version": "2.1.32",
+  "version": "2.1.33",
   "summary": "Open items, dependencies and wake-ups for a group of agent sessions.",
   "description": "The HTTP API of `waypointd`. Everything else (the MCP server, `wp`, the deliverers) is a client\nof it. The prose that goes with this file is `docs/API.md`; where the two differ, this file is\nthe contract and the prose is a bug.\n\nConventions:\n- JSON in and out, UTF-8. Times are RFC 3339. Waypoint answers in UTC with a `Z` suffix; input\n  must carry a zone (`Z` or an offset) and is converted to UTC. A day (`when` with precision\n  `day`) is a plain date, `YYYY-MM-DD`, in the deployment's time zone.\n- Every request but `GET /v1/health` carries `Authorization: Bearer <token>`.\n- Unknown fields in a request body are refused (`invalid`), never stored.\n- Absent fields in a response are never used for \"unknown\": a field without a value is `null`\n  or an empty list.\n",
   "license": {
@@ -518,14 +518,14 @@
     "tags": [
      "recurrences"
     ],
-    "summary": "One recurrence.",
+    "summary": "One recurrence, with the newest 200 events of its history.",
     "responses": {
      "200": {
       "description": "The recurrence.",
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/Recurrence"
+         "$ref": "#/components/schemas/RecurrenceDetail"
         }
        }
       }
@@ -2949,8 +2949,16 @@
     ]
    },
    "Recurrence": {
+    "description": "A recurrence as Waypoint reports it.",
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/RecurrenceFields"
+     }
+    ],
+    "unevaluatedProperties": false
+   },
+   "RecurrenceFields": {
     "type": "object",
-    "additionalProperties": false,
     "required": [
      "id",
      "owner",
@@ -3124,6 +3132,93 @@
       "oneOf": [
        {
         "$ref": "#/components/schemas/ClientName"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    }
+   },
+   "RecurrenceDetail": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/RecurrenceFields"
+     }
+    ],
+    "type": "object",
+    "unevaluatedProperties": false,
+    "required": [
+     "history"
+    ],
+    "properties": {
+     "history": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "The newest 200 events, oldest first; the backup's JSON export has all of them.",
+      "items": {
+       "$ref": "#/components/schemas/RecurrenceEvent"
+      }
+     }
+    }
+   },
+   "RecurrenceEvent": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "at",
+     "by",
+     "event",
+     "changes",
+     "note"
+    ],
+    "properties": {
+     "at": {
+      "$ref": "#/components/schemas/Timestamp"
+     },
+     "by": {
+      "description": "The client; `null` for Waypoint's own (the scheduler, a retired owner or check-in client).",
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/ClientName"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "event": {
+      "type": "string",
+      "enum": [
+       "created",
+       "changed",
+       "occurred",
+       "skipped",
+       "checkin"
+      ],
+      "description": "`created`: the recurrence was created; `changed`: fields or state changed (by a client,\nor paused by Waypoint); `occurred`: the scheduler created an occurrence; `skipped`: one\nor more occurrences were skipped (`overlap: skip`, or `catch_up: none`); `checkin`: a\ncheck-in was reported.\n"
+     },
+     "changes": {
+      "description": "Field name to `[old, new]`.",
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": {
+         "type": "array",
+         "minItems": 2,
+         "maxItems": 2
+        }
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "note": {
+      "oneOf": [
+       {
+        "type": "string",
+        "maxLength": 300
        },
        {
         "type": "null"

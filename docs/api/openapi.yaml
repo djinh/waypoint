@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Waypoint API
-  version: 2.1.32
+  version: 2.1.33
   summary: Open items, dependencies and wake-ups for a group of agent sessions.
   description: |
     The HTTP API of `waypointd`. Everything else (the MCP server, `wp`, the deliverers) is a client
@@ -246,13 +246,13 @@ paths:
       - { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/RecurrenceId" } }
     get:
       tags: [recurrences]
-      summary: One recurrence.
+      summary: One recurrence, with the newest 200 events of its history.
       responses:
         "200":
           description: The recurrence.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Recurrence" }
+              schema: { $ref: "#/components/schemas/RecurrenceDetail" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1275,8 +1275,12 @@ components:
             tz: { type: string }
     RecurrenceState: { type: string, enum: [active, paused, stopped] }
     Recurrence:
+      description: A recurrence as Waypoint reports it.
+      allOf:
+        - $ref: "#/components/schemas/RecurrenceFields"
+      unevaluatedProperties: false
+    RecurrenceFields:
       type: object
-      additionalProperties: false
       required: [id, owner, track, title, label, kind, note, links, overdue, schedule, window, overlap,
                  catch_up, checkin, checkin_by, state, next_at, last_at, open_occurrence, version, created_at,
                  created_by, updated_at, updated_by]
@@ -1330,6 +1334,42 @@ components:
         created_by: { $ref: "#/components/schemas/ClientName" }
         updated_at: { $ref: "#/components/schemas/Timestamp" }
         updated_by: { oneOf: [{ $ref: "#/components/schemas/ClientName" }, { type: "null" }] }
+    RecurrenceDetail:
+      allOf:
+        - $ref: "#/components/schemas/RecurrenceFields"
+      type: object
+      unevaluatedProperties: false
+      required: [history]
+      properties:
+        history:
+          type: array
+          maxItems: 200
+          description: The newest 200 events, oldest first; the backup's JSON export has all of them.
+          items: { $ref: "#/components/schemas/RecurrenceEvent" }
+    RecurrenceEvent:
+      type: object
+      additionalProperties: false
+      required: [at, by, event, changes, note]
+      properties:
+        at: { $ref: "#/components/schemas/Timestamp" }
+        by:
+          description: The client; `null` for Waypoint's own (the scheduler, a retired owner or check-in client).
+          oneOf: [{ $ref: "#/components/schemas/ClientName" }, { type: "null" }]
+        event:
+          type: string
+          enum: [created, changed, occurred, skipped, checkin]
+          description: |
+            `created`: the recurrence was created; `changed`: fields or state changed (by a client,
+            or paused by Waypoint); `occurred`: the scheduler created an occurrence; `skipped`: one
+            or more occurrences were skipped (`overlap: skip`, or `catch_up: none`); `checkin`: a
+            check-in was reported.
+        changes:
+          description: Field name to `[old, new]`.
+          oneOf:
+            - type: object
+              additionalProperties: { type: array, minItems: 2, maxItems: 2 }
+            - { type: "null" }
+        note: { oneOf: [{ type: string, maxLength: 300 }, { type: "null" }] }
     RecurrenceCreate:
       type: object
       additionalProperties: false

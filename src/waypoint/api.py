@@ -30,6 +30,7 @@ from .timeutil import fmt, parse_ts
 log = logging.getLogger("waypoint.api")
 
 MAX_BODY = 64 * 1024
+HISTORY_SHOWN = 200  # of a recurrence's events in an answer: they are never trimmed, and it may run often
 READERS = ("agent", "human", "coordinator", "reader")
 
 
@@ -282,7 +283,8 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
     async def get_recurrence(request: Request):
         _need(caller_of(request), READERS)
         _query(request, set())
-        return JSONResponse(await call(recurrences.get, request.path_params["id"]))
+        return JSONResponse(await call(recurrences.get, request.path_params["id"], history=True,
+                                       limit=HISTORY_SHOWN))
 
     async def patch_recurrence(request: Request):
         caller = caller_of(request)

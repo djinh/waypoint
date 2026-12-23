@@ -63,7 +63,8 @@ class Recurrences:
             raise ApiError("not_found", "no such recurrence")
         return r
 
-    def get(self, rid: str, history: bool = False) -> dict:
+    def get(self, rid: str, history: bool = False, limit: int | None = None) -> dict:
+        """`limit`: only the newest that many events of the history, still oldest first; None gives all (the backup)."""
         num = recurrence_num(rid)
         with self.store.read() as c:
             out = self.serialize(c, self._row(c, num))
@@ -71,7 +72,9 @@ class Recurrences:
                 out["history"] = [
                     {"at": h["at"], "by": h["by"], "event": h["event"],
                      "changes": json.loads(h["changes"]) if h["changes"] else None, "note": h["note"]}
-                    for h in c.execute("SELECT * FROM recurrence_history WHERE recurrence = ? ORDER BY id", (num,))]
+                    for h in c.execute(
+                        "SELECT * FROM (SELECT * FROM recurrence_history WHERE recurrence = ? ORDER BY id DESC LIMIT ?)"
+                        " ORDER BY id", (num, -1 if limit is None else limit))]
         return out
 
     def list(self, owner: str | None = None, track: str | None = None,
