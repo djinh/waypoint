@@ -34,6 +34,8 @@ def load(tmp_path, text):
     ('[server]\nlisten = ["127.0.0.1", "127.0.0.1"]\n', "listed twice"),
     ('[store]\ndatabase = ""\n', "store.database"),
     ("[site]\ndone_days = -5\n", "site.done_days"),
+    ('[site]\nrunning_lease = "0m"\n', "site.running_lease: at least 5m"),
+    ('[site]\nrunning_grace = "1m"\n', "site.running_grace: at least 5m"),
     ("[site]\ntz = 3\n", "site.tz"),
     ('[site]\ndefault_ladder = "x"\n', "site.default_ladder: a list"),
     ("[site]\ndefault_ladder = [1]\n", "site.default_ladder[0]"),

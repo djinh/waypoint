@@ -24,9 +24,12 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def flat(value):
-    """VALUE (an API answer) with every string on one line: control characters become spaces."""
+    """VALUE (an API answer) with every string on one line: control characters become spaces, and
+    characters that show as nothing (zero-width, direction marks, tag characters) are left out, as
+    the tmux adapter does, so another client can't hide text from people that an agent still reads."""
     if isinstance(value, str):
-        return _CONTROL.sub(" ", value)
+        from .adapters import visible  # the adapter's own rule, so both show the same text
+        return visible(_CONTROL.sub(" ", value))
     if isinstance(value, list):
         return [flat(v) for v in value]
     if isinstance(value, dict):
