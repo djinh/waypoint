@@ -35,7 +35,6 @@ class Recurrences:
     def __init__(self, store: Store):
         self.store = store
         store.retire_listeners.append(self.on_retire)
-        self.on_change: list = []  # fn(c, num), after a recurrence changed (for the event stream)
 
     @classmethod
     def of(cls, store: Store) -> "Recurrences":
@@ -165,7 +164,7 @@ class Recurrences:
                  caller.name))
             num = cur.lastrowid
             self.history(c, num, caller.name, "created", None, None)
-            self._changed(c, num)
+            self._changed(num)
             return self.serialize(c, self._row(c, num))
 
     def patch(self, caller: Client, rid: str, body: dict) -> dict:
@@ -214,20 +213,21 @@ class Recurrences:
                 sched = body.get("schedule") or json.loads(row["schedule"])
                 # from the next scheduled time after now: a resumed recurrence doesn't catch up
                 sets["next_at"] = fmt(recur.next_after(sched, now, parse_ts(row["created_at"]), st.settings.tz))
-            elif state != "active":
+            elif state != "active" and row["next_at"] is not None:
                 sets["next_at"] = None
-            changes = {k: [row[_col(k)], v] for k, v in sets.items()
-                       if k != "next_at" and row[_col(k)] != v}
             if sets:
+                before = self.serialize(c, row)
                 new = {k: row[k] for k in _MUTABLE}
-                new.update({_col(k): v for k, v in sets.items()})
+                new.update(sets)
                 c.execute("UPDATE recurrences SET owner = ?, track = ?, title = ?, label = ?, note = ?, links = ?, "
                           "overdue = ?, schedule = ?, window_len = ?, overlap = ?, catch_up = ?, checkin = ?, "
                           "checkin_by = ?, state = ?, next_at = ?, version = ?, updated_at = ?, updated_by = ? "
                           "WHERE num = ?", (*(new[k] for k in _MUTABLE), row["version"] + 1, fmt(now),
                                             caller.name, num))
+                after = self.serialize(c, self._row(c, num))
+                changes = {k: [before[k], after[k]] for k in (*TEMPLATE, *SETTINGS, "state") if before[k] != after[k]}
                 self.history(c, num, caller.name, "changed", changes or None, None)
-                self._changed(c, num)
+                self._changed(num)
             return self.serialize(c, self._row(c, num))
 
     # ------------------------------------------------------------------ check-ins
@@ -264,7 +264,7 @@ class Recurrences:
                 ob.add(c, row["owner"], "recurring", item_row,
                        f"{ob.ref(item_row)}: the run of {recurrence_id(num)} failed: {text}")
             self.history(c, num, caller.name, "checkin", None, f"{result}: {iid}" + (f": {note}" if note else ""))
-            self._changed(c, num)
+            self._changed(num)
             return {"recurrence": self.serialize(c, self._row(c, num)), "occurrence": got}
 
     # ------------------------------------------------------------------ retirement
@@ -280,13 +280,13 @@ class Recurrences:
             self.history(c, r["num"], None, "changed", {"state": [r["state"], "paused"]}, note)
             self._tell_coordinator(c, f"{recurrence_id(r['num'])} ({r['title']}) was {note}; give it a new "
                                       f"owner and resume it, or stop it.")
-            self._changed(c, r["num"])
+            self._changed(r["num"])
         for r in c.execute("SELECT * FROM recurrences WHERE checkin_by = ? AND state != 'stopped'", (name,)).fetchall():
             c.execute("UPDATE recurrences SET checkin_by = NULL, version = version + 1, updated_at = ?, "
                       "updated_by = NULL WHERE num = ?", (nows, r["num"]))
             self.history(c, r["num"], None, "changed", {"checkin_by": [name, None]},
                          f"check-in client {name} was retired")
-            self._changed(c, r["num"])
+            self._changed(r["num"])
 
     def _tell_coordinator(self, c, text: str) -> None:
         from .messages import Outbox  # the outbox imports the store; imported here to avoid a cycle
@@ -297,15 +297,9 @@ class Recurrences:
         c.execute("INSERT INTO recurrence_history (recurrence, at, by, event, changes, note) VALUES (?,?,?,?,?,?)",
                   (num, fmt(self.store.now()), by, event, json.dumps(changes) if changes else None, note))
 
-    def _changed(self, c, num: int) -> None:
+    def _changed(self, num: int) -> None:
         self.store.touched_recurrences.add(num)
-        for fn in self.on_change:
-            fn(c, num)
 
 
 _MUTABLE = ("owner", "track", "title", "label", "note", "links", "overdue", "schedule", "window_len", "overlap",
             "catch_up", "checkin", "checkin_by", "state", "next_at")
-
-
-def _col(field: str) -> str:
-    return "window_len" if field == "window" else field

@@ -161,6 +161,29 @@ def test_views_over_http(server, tokens, mk):
     assert {t["id"] for t in tl["tracks"]} == {"infra", "release"}
 
 
+@pytest.mark.parametrize("query, field", [
+    ("track=", "track"), ("track=,", "track"),
+    ("from=2026-03-19T09:30:01Z", "from"),  # to defaults to now plus 9 days
+    ("to=2026-03-07T09:29:59Z", "to"),  # from defaults to now minus 3 days
+    ("from=2026-03-10T00:00:00Z&to=2026-03-09T00:00:00Z", "to"),
+])
+def test_an_empty_track_filter_or_an_inverted_window_is_refused(server, tokens, tracks, query, field):
+    status, out, _ = server("GET", f"/v1/views/timeline?{query}", tokens["pages"])
+    assert (status, out["error"]["code"], out["error"]["field"]) == (400, "invalid", field)
+
+
+@pytest.mark.parametrize("query", ["from=2026-03-19T09:30:00Z", "to=2026-03-07T09:30:00Z"])
+def test_a_window_may_start_or_end_at_the_others_default(server, tokens, tracks, query):
+    assert server("GET", f"/v1/views/timeline?{query}", tokens["pages"])[0] == 200
+
+
+def test_archived_tracks_only_when_named(server, tokens, tracks):
+    assert server("PUT", "/v1/tracks/old", tokens["alice"], {"title": "Old", "archived": True})[0] == 200
+    for query, expected in (("", {"infra", "release"}), ("?track=old", {"old"}), ("?track=old,infra", {"old", "infra"})):
+        status, tl, _ = server("GET", f"/v1/views/timeline{query}", tokens["pages"])
+        assert status == 200 and {t["id"] for t in tl["tracks"]} == expected, query
+
+
 def test_internal_errors_log_the_type_only(server, store, tokens, capfd, caplog):
     """An unexpected error answers 500 in the contract's shape; its message never reaches a log."""
 

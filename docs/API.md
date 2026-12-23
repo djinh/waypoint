@@ -274,7 +274,8 @@ For the time page: lanes per track, items placed by time, undated items in depen
 page does the bucketing (24, 12, 6 or 3 hours) itself.
 
 Query: `from` (default now minus `done_days`), `to` (default now plus 9 days), `track`
-(comma-separated; default every track that is not archived).
+(comma-separated; default every track that is not archived). An empty `track`, or a window that ends
+before it starts (a default counts too, when only one of `from` and `to` is given), is `400 invalid`.
 
 Which items are in it:
 - every open item (`next`, `running`, `waiting`) of the tracks shown, dated or not, also when its

@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta
 
 from . import recur
+from .errors import ApiError
 from .recurrences import Recurrences
 from .store import OPEN, Store, item_num
 from .timeutil import fmt, parse_ts
@@ -94,9 +95,12 @@ def _upcoming(store: Store, now: datetime, frm: datetime, to: datetime, shown: s
 def timeline(store: Store, frm: datetime | None = None, to: datetime | None = None,
              track_ids: list[str] | None = None) -> dict:
     now = store.now()
-    frm = frm or store.done_cutoff()
-    to = to or now + timedelta(days=9)
-    tracks = store.tracks(archived=track_ids is not None, ids=set(track_ids) if track_ids else None)
+    start, end = frm or store.done_cutoff(), to or now + timedelta(days=9)
+    if end < start:  # also when only one was given and the other's default is on the wrong side of it
+        raise ApiError("invalid", "to: before from", field="to") if to else ApiError(
+            "invalid", "from: after the end of the window (to defaults to now plus 9 days)", field="from")
+    frm, to = start, end
+    tracks = store.tracks(archived=track_ids is not None, ids=None if track_ids is None else set(track_ids))
     shown = {t["id"] for t in tracks}
     items = _all_items(store)
     frm_s = fmt(frm)
