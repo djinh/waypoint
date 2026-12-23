@@ -413,6 +413,8 @@ class Store:
         bad = content.check_fields({"title": body.get("title"), "note": body.get("note")})
         if bad:
             raise ApiError("content", f"{bad}: looks like it holds data that must not be stored", field=bad)
+        if not -2**63 <= body.get("order", 0) < 2**63:  # what the database can hold
+            raise ApiError("invalid", "order: out of range", field="order")
         lead = body.get("lead")
         if lead is not None:
             cl = self.client(lead)  # live clients only
@@ -576,6 +578,7 @@ class Store:
             raise ApiError("forbidden", "this client may not write items")
         now = fmt(self.now())
         owner = body.get("owner", caller.name)
+        self._may_run(caller, owner, body)
         with self.tx() as c:
             self.actor = caller.name or None
             self._check_owner(owner)
@@ -613,6 +616,7 @@ class Store:
             if caller.role == "agent" and row["owner"] != caller.name:
                 if not (self._creator_changes(c, caller, row, body) or self._asker_changes(c, caller, row, body)):
                     raise ApiError("forbidden", "an agent changes only its own items")
+            self._may_run(caller, body.get("owner", row["owner"]), body)
             if "if_version" in body and body["if_version"] != row["version"]:
                 raise ApiError("version_conflict", "the item changed since that version")
             before = self._serialize(c, row)
@@ -744,6 +748,14 @@ class Store:
             raise ApiError("invalid", "if_version: to change a question you asked, give the version you changed",
                            field="if_version")
         return True
+
+    @staticmethod
+    def _may_run(caller: Client, owner: str, body: dict) -> None:
+        """An agent sets `running` only on items it owns after the write: not on one it creates for,
+        or hands over to, someone else, who alone knows when work on it starts."""
+        if caller.role == "agent" and owner != caller.name and (
+                body.get("state") == "running" or "running_until" in body):
+            raise ApiError("forbidden", "only an item's owner sets it running")
 
     def _running_until_arg(self, body: dict, will_run: bool) -> str | None:
         if "running_until" not in body:
@@ -877,7 +889,7 @@ class Store:
                 start = cut(start)
                 end = cut(end) if end else None
                 s, e = fmt(start), fmt(end)
-        except ValueError:
+        except (ValueError, OverflowError):  # Overflow: at the edge of the calendar, in the zone
             raise ApiError("invalid", f"when: start and end must be {'days' if prec == 'day' else 'timestamps'} "
                                       f"for precision {prec}", field="when") from None
         if end is not None and end < start:
