@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .deliveries import delivery_id
+from .recurrences import Recurrences
 from .store import Store, item_id
 from .timeutil import fmt, parse_ts
 
@@ -217,7 +218,9 @@ def export_json(store: Store) -> dict:
                        for r in c.execute("SELECT * FROM clients ORDER BY name")]
             items = [store.get_item(it["id"], history=True) for it in store.items()]
             tracks = store.tracks(archived=True)
+            recs = Recurrences.of(store)
+            recurrences = [recs.get(r["id"], history=True) for r in recs.list(states=None)]
         finally:
             c.execute("COMMIT")
     return {"exported_at": fmt(store.now()), "version": __version__, "clients": clients,
-            "tracks": tracks, "items": items}
+            "tracks": tracks, "items": items, "recurrences": recurrences}

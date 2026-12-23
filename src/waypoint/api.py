@@ -158,7 +158,8 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
         _need(caller_of(request), READERS)
         q = _query(request, {"owner", "track", "state", "waiting_on", "waits_on_human", "late", "at_risk",
                              "changed_since", "limit"})
-        states = q.get("state", "next,running,waiting")
+        # with changed_since and no state, every state: a page that syncs by time sees items that closed
+        states = q.get("state", "all" if "changed_since" in q else "next,running,waiting")
         if states == "all":
             state_list = None
         else:
