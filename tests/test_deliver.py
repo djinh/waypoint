@@ -290,7 +290,8 @@ def test_example_config_loads(tmp_path, monkeypatch):
     ('[recipient.a]\nadapter = "tmux"\ntarget = ""\n', "target: text without spaces"),
     ('[recipient.a]\nadapter = "tmux"\ntarget = 3\n', "target: text without spaces"),
     ('[recipient.a]\nadapter = "tmux"\ntarget = "1"\n', "target must name a session"),
-    ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nsocket = 7\n', "socket: text without spaces"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nsocket = 7\n', "socket: text without control characters"),
+    ('[recipient.a]\nadapter = "tmux"\ntarget = "main.0"\n', "target: give session, session:window"),
     ('[recipient.a]\nadapter = "tmux"\ntarget = "main"\nprefix = 7\n', "prefix must be text"),
 ])
 def test_bad_configs(tmp_path, body, err):
@@ -300,6 +301,18 @@ def test_bad_configs(tmp_path, body, err):
     cfg.write_text(f'[waypoint]\ntoken_file = "{tok}"\n{body}')
     with pytest.raises(deliver.ConfigError, match=re.escape(err)):
         deliver.load(str(cfg))
+
+
+def test_paths_with_spaces_are_fine(tmp_path):
+    d = tmp_path / "my dir"
+    d.mkdir()
+    tok = d / "token"
+    tok.write_text("t0ken\n")
+    cfg = tmp_path / "d.toml"
+    cfg.write_text(f'[waypoint]\ntoken_file = "{tok}"\n[recipient.a]\nadapter = "tmux"\ntarget = "main"\n'
+                   f'socket = "{d / "sock"}"\n')
+    client, adapters = deliver.load(str(cfg))
+    assert adapters["a"].socket == str(d / "sock")
 
 
 @pytest.mark.parametrize("waypoint,err", [

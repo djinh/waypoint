@@ -1664,6 +1664,10 @@ def test_missing_timer_starts_over_after_a_quiet_gap():
 @pytest.mark.parametrize("target,pane,session", [
     ("agent", "=agent:", "=agent"),
     ("agent:1.2", "=agent:1.2", "=agent"),
+    ("two:build", "=two:=build", "=two"),
+    ("two:build.1", "=two:=build.1", "=two"),
+    ("two:@4", "=two:@4", "=two"),
+    ("two:!", "=two:!", "=two"),
     ("main:@0.%0", "=main:@0.%0", "=main"),
     ("%3", "%3", "%3"),
     ("@1", "@1", "@1"),

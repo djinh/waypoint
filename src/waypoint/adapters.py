@@ -226,7 +226,12 @@ def exact_targets(target: str) -> tuple[str, str]:
     if not target or target[0] in "%@$=":
         return target, target.split(":", 1)[0]
     name, _, rest = target.partition(":")
-    return f"={name}:{rest}", f"={name}"
+    window, dot, pane = rest.partition(".")
+    # a window NAME is matched by its beginning too (`build` reaches `build-2`): `=build` is exact.
+    # Indexes, ids and tmux's special tokens (+, -, !, ^, $, {…}) stay as they are.
+    if window and not window.isdigit() and window[0] not in "@!+-^${=":
+        window = "=" + window
+    return f"={name}:{window}{dot}{pane}", f"={name}"
 
 
 class TmuxAdapter:
