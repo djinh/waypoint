@@ -74,7 +74,7 @@ class Deliverer:
     clock: object = time.time
     lease_seconds: int = 120
     pending: dict[str, Pending] = field(default_factory=dict)
-    done: "OrderedDict[str, str]" = field(default_factory=OrderedDict)  # id -> result not yet confirmed or confirmed
+    done: "OrderedDict[str, dict]" = field(default_factory=OrderedDict)  # id -> its confirmation (sent or not)
     unconfirmed: dict[str, dict] = field(default_factory=dict)  # id -> ack body still to send
     # Drop a held message the server stopped handing out (withdrawn: its item closed or changed).
     # It hands a held, unconfirmed message out again after every lease, so one missing for two
@@ -98,7 +98,7 @@ class Deliverer:
             seen.add(did)
             if did in self.done:
                 # delivered already; only the confirmation got lost
-                self.unconfirmed.setdefault(did, {"result": self.done[did]})
+                self.unconfirmed.setdefault(did, dict(self.done[did]))
                 continue
             if did in self.pending:
                 self.pending[did].delivery = d
@@ -192,7 +192,7 @@ class Deliverer:
             self._polls_since.pop(did, None)
             if hasattr(adapter, "settled"):
                 adapter.settled(did)  # the adapter's summary of repeated cases for this message
-            self._remember(did, body["result"])
+            self._remember(did, body)
             self.unconfirmed[did] = body
             log.info("%s for %s (%s): %s", did, d["recipient"], d["kind"], body["result"])
         self.confirm()
@@ -202,14 +202,17 @@ class Deliverer:
             try:
                 self.client.request("POST", f"/v1/deliveries/{did}/ack", body)
             except ApiFailure as e:
+                if e.code in ("unauthorized", "rate_limited", "unavailable"):
+                    log.warning("confirming %s refused for now: %s; trying again later", did, e.code)
+                    return  # not this confirmation's fault: keep it, and the rest, for later
                 if e.code != "not_found":
                     log.warning("confirming %s refused: %s", did, e.code)
             except Unavailable:
                 return  # try the rest later
             del self.unconfirmed[did]
 
-    def _remember(self, did: str, result: str) -> None:
-        self.done[did] = result
+    def _remember(self, did: str, body: dict) -> None:
+        self.done[did] = body  # the whole confirmation, so a re-sent one keeps its detail
         while len(self.done) > REMEMBER:
             self.done.popitem(last=False)
 

@@ -100,9 +100,12 @@ def load(path: str | Path | None) -> Config:
     for key in ("running_lease", "running_grace"):
         if key in site:
             try:
-                setattr(s, f"{key}_seconds", int(parse_delay(site[key]).total_seconds()))
+                seconds = int(parse_delay(site[key]).total_seconds())
             except (ValueError, TypeError):
                 raise ConfigError(f"site.{key}: a duration like 90m, 2h or 1d") from None
+            if seconds < 300:  # 0m would question every running item at the next pass
+                raise ConfigError(f"site.{key}: at least 5m")
+            setattr(s, f"{key}_seconds", seconds)
     if "default_ladder" in site:
         s.default_ladder = _ladder(site["default_ladder"])
     if "keep_days" in bk:

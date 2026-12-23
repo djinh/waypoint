@@ -663,3 +663,31 @@ def test_withdrawal_bookkeeping_is_dropped_with_the_message():
     clock.t += 30
     round_(d)
     assert client.acks and d._polls_since == {}
+
+
+def test_a_confirmation_refused_for_now_is_kept_with_its_detail():
+    from waypoint.client import ApiFailure
+    client, clock, adapter, d = setup(Undeliverable("recipient session not running"))
+    client.batches = [[msg()]]
+    real = client.request
+    refusals = [ApiFailure(401, "unauthorized", "a valid token is needed")]
+
+    def request(method, path, body=None, query=None, timeout=None):
+        if method == "POST" and refusals:
+            raise refusals.pop()
+        return real(method, path, body, query, timeout)
+
+    client.request = request
+    round_(d)  # refused: kept
+    assert client.acks == [] and "D-1" in d.unconfirmed
+    round_(d)  # accepted now, with its detail
+    assert client.acks == [("D-1", {"result": "undeliverable", "detail": "recipient session not running"})]
+
+
+def test_a_repeat_after_a_lost_confirmation_keeps_the_detail():
+    client, clock, adapter, d = setup(Undeliverable("recipient session not running"))
+    client.batches = [[msg()]]
+    round_(d)
+    client.batches = [[msg(attempt=2)]]  # the confirmation got lost: it comes again
+    round_(d)
+    assert client.acks[-1] == ("D-1", {"result": "undeliverable", "detail": "recipient session not running"})

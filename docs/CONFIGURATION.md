@@ -33,7 +33,7 @@ registered clients (the database is opened read-only and never migrated; `--conf
 | `site.done_days` | `3` | How many days done and dropped items stay in the views (0 or more). |
 | `site.coordinator` | first client with role `coordinator` | The client told about escalations, undeliverable messages, silent deliverers and outages. If set, it must be a registered coordinator, or `waypointd serve` refuses to start. |
 | `site.default_ladder` | nudge at `0m`, escalate and flag at `1h` | The overdue ladder for items without their own: a list of `{after, action[, to]}`, `after` a delay like `0m`, `90m`, `2h`, `1d`; `action` one of `nudge`, `escalate`, `notify` (needs `to`, a registered human, checked at start), `flag`; only `notify` takes `to`. |
-| `site.running_lease` | `2h` | How long `running` lasts unless the owner renews it with an update. |
+| `site.running_lease` | `2h` | How long `running` lasts unless the owner renews it with an update. At least `5m`, as is `site.running_grace`. |
 | `site.running_grace` | `1h` | How long after the "still running?" check was delivered the item goes back to `next` without an update. |
 | `backup.keep_days` | none (keep every backup) | After a backup that worked, `waypointd backup` removes the backups in its folder dated more than this many days before today (1 to 3650; see section 7). `--keep-days N` overrides it for one run. |
 

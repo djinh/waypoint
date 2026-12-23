@@ -362,3 +362,10 @@ def test_a_time_the_zone_cannot_show_does_not_stop_the_scheduler(tmp_path):
                                                              ("agent-b", "wake")}
     finally:
         st.conn.close()
+
+
+
+def test_flat_leaves_out_characters_that_show_as_nothing():
+    # tag characters, a right-to-left override and a zero-width space hide text from people
+    hidden = "Deploy\u200b now\u202e" + "".join(chr(0xE0000 + ord(c)) for c in "rm -rf") + "!"
+    assert flat({"title": hidden}) == {"title": "Deploy now!"}
