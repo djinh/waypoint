@@ -21,6 +21,7 @@ from .store import Store, item_id
 BUFFER = 1000
 QUEUE = 500
 MAX_STREAMS = 100  # open event streams at once; more are refused with 503
+MAX_STREAMS_PER_CLIENT = 10  # so one client can't hold them all
 
 
 class Broadcaster:
@@ -34,6 +35,7 @@ class Broadcaster:
         self._seq = 0
         self._buffer: deque[tuple[int, str, dict]] = deque(maxlen=BUFFER)
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = set()
+        self._owners: dict[tuple, str | None] = {}  # subscriber -> the client that opened it
         store.commit_listeners.append(self.on_commit)
 
     @classmethod
@@ -94,12 +96,13 @@ class Broadcaster:
             return -1
         return int(seq)
 
-    def subscribe(self, last_event_id: str | None):
+    def subscribe(self, last_event_id: str | None, owner: str | None = None):
         """Register a queue; returns it with the events to send first (missed ones, or a reset)."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE)
         with self._lock:
             self._subscribers.add((loop, queue))
+            self._owners[(loop, queue)] = owner
             backlog = []
             last = self._parse(last_event_id)
             if last == -1:
@@ -112,22 +115,30 @@ class Broadcaster:
                     backlog = [ev for ev in self._buffer if ev[0] > last]
         return (loop, queue), backlog
 
-    def streams(self) -> int:
+    def streams(self, owner: str | None = None) -> int:
+        """Open streams, all of them or those one client opened."""
         with self._lock:
-            return len(self._subscribers)
+            if owner is None:
+                return len(self._subscribers)
+            return sum(1 for o in self._owners.values() if o == owner)
 
     def unsubscribe(self, entry) -> None:
         with self._lock:
             self._subscribers.discard(entry)
+            self._owners.pop(entry, None)
 
     def format(self, ev) -> str:
         seq, kind, data = ev
         return f"id: {self.run}-{seq}\nevent: {kind}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
-    async def stream(self, last_event_id: str | None, is_disconnected=None):
+    async def stream(self, last_event_id: str | None, is_disconnected=None, still_allowed=None,
+                     owner: str | None = None, subscription=None):
         """The event stream for one client. `is_disconnected` (an async callable) is checked every
-        second, so a client that went away is let go at once, not at the next heartbeat."""
-        entry, backlog = self.subscribe(last_event_id)
+        second, so a client that went away is let go at once, not at the next heartbeat.
+        `still_allowed` (an async callable) is checked at every heartbeat: a client that was retired
+        or got a new token since it opened the stream is let go then. `subscription` is what
+        subscribe() returned, when the caller subscribed already (so its limits count it at once)."""
+        entry, backlog = subscription or self.subscribe(last_event_id, owner)
         loop = asyncio.get_running_loop()
         try:
             yield ": connected\n\n"
@@ -142,6 +153,8 @@ class Broadcaster:
                     if is_disconnected is not None and await is_disconnected():
                         return
                     if loop.time() >= next_beat:
+                        if still_allowed is not None and not await still_allowed():
+                            return
                         next_beat = loop.time() + self.heartbeat
                         yield ": keepalive\n\n"
                     continue

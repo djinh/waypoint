@@ -316,7 +316,9 @@ and after the commit calls `Store.commit_listeners`. The `Broadcaster` turns eac
 a sequence number, keeps the last 1000 for clients that reconnect with `Last-Event-ID`, and puts it
 on every subscriber's asyncio queue with `call_soon_threadsafe`. A full queue (a reader too slow)
 is replaced by a single `reset`. Each stream checks every second whether its client went away, so
-connections are let go at once; `waypointd serve` gives open streams 5 seconds when it stops.
+connections are let go at once; `waypointd serve` gives open streams 5 seconds when it stops. At each
+heartbeat a stream re-checks its token, so a retired or rotated client's stream ends; one client may
+hold at most 10 streams.
 Waiting long-polls are answered at once, with no deliveries, when it stops.
 
 ## Requests
