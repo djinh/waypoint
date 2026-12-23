@@ -874,8 +874,16 @@ class Store:
 
     # -- conditions
     def _set_conditions(self, c, num: int, conds: list[dict]) -> None:
+        """Replace an item's conditions. Those that stay keep their met_at, so the next recompute
+        doesn't report them as newly met (a second condition_met, a second message)."""
+        kept = {(r["dep"], r["at"]): r["met_at"]
+                for r in c.execute("SELECT dep, at, met_at FROM conditions WHERE item = ?", (num,))}
         c.execute("DELETE FROM conditions WHERE item = ?", (num,))
         self._add_conditions(c, num, conds)
+        for (dep, at), met_at in kept.items():
+            if met_at is not None:
+                c.execute("UPDATE conditions SET met_at = ? WHERE item = ? AND dep IS ? AND at IS ?",
+                          (met_at, num, dep, at))
 
     def _add_conditions(self, c, num: int, conds: list[dict]) -> None:
         existing = c.execute("SELECT dep, at FROM conditions WHERE item = ?", (num,)).fetchall()
