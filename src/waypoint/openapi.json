@@ -518,7 +518,7 @@
     "tags": [
      "recurrences"
     ],
-    "summary": "One recurrence, with its history.",
+    "summary": "One recurrence, with the newest 200 events of its history.",
     "responses": {
      "200": {
       "description": "The recurrence.",
@@ -3154,7 +3154,8 @@
     "properties": {
      "history": {
       "type": "array",
-      "description": "Every event, oldest first.",
+      "maxItems": 200,
+      "description": "The newest 200 events, oldest first; the backup's JSON export has all of them.",
       "items": {
        "$ref": "#/components/schemas/RecurrenceEvent"
       }

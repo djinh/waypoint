@@ -238,9 +238,10 @@ owner, with `recurrence` and `occurrence_at` set and `due_at` = the occurrence t
 wakes the owner (delivery kind `recurring`). Waypoint runs no commands.
 
 - `GET /v1/recurrences` (filters `owner`, `track`, `state`; default `active,paused`),
-  `POST /v1/recurrences`, `GET`/`PATCH /v1/recurrences/{id}` (`GET` adds `history`, oldest first:
-  `created`, `changed`, `occurred`, `skipped`, `checkin`, with who, when, changed fields as
-  `[old, new]`, and any note). Fields: the occurrence template
+  `POST /v1/recurrences`, `GET`/`PATCH /v1/recurrences/{id}` (`GET` adds `history`,
+  the newest 200 events, oldest first; the backup's JSON export has all of them: `created`,
+  `changed`, `occurred`, `skipped`, `checkin`, with who, when, changed fields as `[old, new]`,
+  and any note). Fields: the occurrence template
   (`owner`, `track`, `title`, `label`, `kind` `task` or `event`, `note`, `links`, `overdue`), the
   `schedule`, `window` (default `1h`), `overlap` (`skip`, the default; `replace`; `allow`),
   `catch_up` (`latest`, the default; `none`), `checkin`, `checkin_by`, `state` (`active`, `paused`, `stopped`),

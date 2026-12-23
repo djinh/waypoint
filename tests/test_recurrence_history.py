@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+from waypoint import monitor
+from waypoint.recurrences import Recurrences
 from waypoint.scheduler import Scheduler
 from waypoint.schema import validator
 
@@ -96,6 +100,29 @@ def test_scheduler_events_appear_in_history(server, store, tokens, tracks, clock
     assert [h["event"] for h in detail["history"]] == ["created", "occurred", "skipped"]
     assert detail["history"][1]["by"] is None and detail["history"][1]["note"].startswith("W-1 for ")
     assert detail["history"][2]["by"] is None and "W-1 still open" in detail["history"][2]["note"]
+
+
+def test_a_long_history_is_cut_to_the_newest_200_and_the_backup_keeps_all(server, store, tokens, tracks, who, tmp_path):
+    """It is never trimmed: a recurrence that runs every 15 minutes would outgrow the client's limit in three years."""
+    recs = Recurrences.of(store)
+    rid = recs.create(who("agent-a"), body())["id"]
+
+    def shown():
+        st, detail, _ = server("GET", f"/v1/recurrences/{rid}", tokens["pages"])
+        assert st == 200
+        valid("RecurrenceDetail", detail)
+        return detail["history"]
+
+    for i in range(199):
+        recs.patch(who("agent-a"), rid, {"note": f"change {i}"})
+    assert len(shown()) == 200 and shown()[0]["event"] == "created"
+    for i in range(199, 230):
+        recs.patch(who("agent-a"), rid, {"note": f"change {i}"})
+    assert [h["changes"]["note"][1] for h in shown()] == [f"change {i}" for i in range(30, 230)]
+    _, exported = monitor.backup(store, tmp_path / "backup")
+    [kept] = json.loads(exported.read_text(encoding="utf-8"))["recurrences"]
+    assert [h["event"] for h in kept["history"]] == ["created"] + ["changed"] * 230
+    assert kept["history"][-200:] == shown()
 
 
 def test_list_post_and_patch_answers_have_no_history(server, tokens, tracks):
