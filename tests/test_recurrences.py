@@ -279,3 +279,13 @@ def test_list_filters(rec, server, tokens, who):
                             ("owner=agent-a&track=infra", {"R-3"}), ("track=infra&state=paused", set())):
         status, out, _ = server("GET", f"/v1/recurrences?{query}", tokens["pages"])
         assert status == 200 and {r["id"] for r in out["recurrences"]} == expected, query
+
+
+def test_list_state_all_includes_stopped(rec, server, tokens, who):
+    rec.create(who("agent-a"), body())
+    rec.create(who("agent-a"), body())
+    rec.patch(who("agent-a"), "R-2", {"state": "stopped"})
+    for query, expected in (("", {"R-1"}), ("?state=all", {"R-1", "R-2"}), ("?state=stopped", {"R-2"}),
+                            ("?state=active,stopped", {"R-1", "R-2"})):
+        status, out, _ = server("GET", f"/v1/recurrences{query}", tokens["pages"])
+        assert status == 200 and {r["id"] for r in out["recurrences"]} == expected, query

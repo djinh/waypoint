@@ -52,6 +52,16 @@ def test_a_refused_ask_leaves_nothing(store, mk, who, caller, body, code):
     assert store.get_item(tool["id"])["waits_on"] == []
 
 
+def test_the_creator_of_a_handed_over_task_may_ask_about_it(store, mk, who):
+    # the same right as for changing it: agent-a created it for agent-b and keeps writing it
+    tool = mk("agent-b", "Migration tool", caller="agent-a", track="infra")
+    asked, item, created = store.ask(who("agent-a"), tool["id"], ASK)
+    assert created and asked["created_by"] == "agent-a" and item["waits_on"][0]["item"] == asked["id"]
+    with pytest.raises(ApiError) as e:  # another agent still may not
+        store.ask(who("agent-c"), tool["id"], dict(ASK, title="Another question"))
+    assert e.value.code == "forbidden"
+
+
 def test_ask_over_http(server, tokens, mk):
     mk("agent-b", "Migration tool", track="infra")
     status, out, _ = server("POST", "/v1/items/W-1/ask", tokens["agent-b"], ASK)

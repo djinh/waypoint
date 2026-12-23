@@ -389,8 +389,12 @@ def test_a_failing_pass_logs_its_type_only(store, sched, caplog):
     store.settings.pass_seconds = 0
 
     async def run():
+        # the pass runs in a worker thread, which can be slow under load: wait for its log line
         task = asyncio.create_task(sched.run_forever())
-        await asyncio.sleep(0.05)
+        for _ in range(500):
+            if "scheduler pass failed" in caplog.text:
+                break
+            await asyncio.sleep(0.01)
         task.cancel()
 
     asyncio.run(run())
