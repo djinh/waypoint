@@ -194,7 +194,7 @@ input box is what lies between the last two horizontal rules; a rule may carry a
 the session name Claude Code draws into the top rule of a named session. Colours and suggestions are
 removed. A suggestion is text Claude Code offers but nobody typed: dim (`ESC[2m … ESC[0m` or
 `ESC[22m`), or from Claude Code 2.1.348 on grey 240 (`ESC[38;5;240m … ESC[39m`). Typed text has no
-colour.
+colour. During a turn the prompt sign `❯` itself may have that grey; it still counts as the prompt.
 
 **When it types.** Only when all of this holds; it looks twice, the second time right before typing:
 
@@ -203,7 +203,8 @@ colour.
 - There is an input box. A menu, a dialog or another program has none.
 - No turn is running. During a turn, Claude Code's status line above the box shows a verb (or a few
   words) with "…" and the elapsed time; a task list may sit between it and the box, so the last 12
-  non-empty lines above the box are searched. A line typed then can be taken as a paste and lose its
+  non-empty lines above the box are searched. The start of a turn shows no time yet, so `esc to
+  interrupt` in the footer below the box counts too, and so does the grey prompt sign. A line typed then can be taken as a paste and lose its
   `Enter`, and the session would only read it at the end of the turn anyway.
 - Nothing is left in the box after the prompt sign.
 - No line of the adapter's own is pending in this pane, and the pane is not on hold (both below).
