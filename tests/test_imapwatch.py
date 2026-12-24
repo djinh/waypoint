@@ -367,6 +367,7 @@ def test_an_item_that_cant_be_read_counts_as_open(setup, srv, store, who, caplog
     srv.deliver()
     w.round()
     [it] = open_items(store, who)
+    before = w.state.uidnext
     real = w.client.request
 
     def request(method, path, *a, **kw):
@@ -380,6 +381,7 @@ def test_an_item_that_cant_be_read_counts_as_open(setup, srv, store, who, caplog
     w.round()
     assert [i["id"] for i in open_items(store, who)] == [it["id"]]  # no second item on a guess
     assert w.state.open_item == it["id"] and f"reading {it['id']} refused: forbidden" in caplog.text
+    assert w.state.uidnext == before  # the new mail is still to be counted, once the item is closed
 
 
 def test_mail_arriving_between_status_and_search_is_counted_once(setup, srv, store, who):
