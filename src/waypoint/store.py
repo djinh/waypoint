@@ -1035,6 +1035,7 @@ class Store:
 
         # 1. conditions
         by_item: dict[int, list[dict]] = {}
+        held: dict[int, list[int]] = {}  # item -> the items with an unmet condition on it
         for cr in conds:
             if cr["dep"] is not None:
                 dep = rows[cr["dep"]]
@@ -1048,6 +1049,8 @@ class Store:
                     self._history(c, cr["item"], None, "condition_met", None, what)
                     newly_met.setdefault(cr["item"], []).append(what)
             by_item.setdefault(cr["item"], []).append({"dep": cr["dep"], "met": met_at is not None})
+            if cr["dep"] is not None and met_at is None:
+                held.setdefault(cr["dep"], []).append(cr["item"])
 
         # 2. derived states
         state = {n: r["state"] for n, r in rows.items()}
@@ -1081,24 +1084,25 @@ class Store:
                 if late[n]:
                     transitions.append(Transition("late", item_id(n), r["owner"]))
 
-        # 4. at risk: open items reached upstream through open item conditions that are late or dropped
+        # 4. at risk: open items that wait, directly or through others, on one that is late or dropped.
+        # From each such source down to what it holds up, not up from every open item: there are few
+        # sources, and a walk up from everything grows with the square of the graph.
+        risks: dict[int, list[dict]] = {}
+        for up in sorted(n for n in held if state[n] == "dropped" or late[n]):
+            source = ({"item": item_id(up), "why": "dropped", "due_at": None} if state[up] == "dropped"
+                      else {"item": item_id(up), "why": "late", "due_at": rows[up]["due_at"]})
+            seen, todo = {up}, [up]
+            while todo:
+                for n in held.get(todo.pop(), []):
+                    if n not in seen:
+                        seen.add(n)
+                        todo.append(n)
+                        if state[n] in OPEN:
+                            risks.setdefault(n, []).append(source)
         for n, r in rows.items():
-            sources = []
-            if state[n] in OPEN:
-                seen, todo = set(), [n]
-                while todo:
-                    cur = todo.pop(0)
-                    for x in by_item.get(cur, []):
-                        if x["dep"] is None or x["met"] or x["dep"] in seen:
-                            continue
-                        up = x["dep"]
-                        seen.add(up)
-                        if state[up] == "dropped":
-                            sources.append({"item": item_id(up), "why": "dropped", "due_at": None})
-                        elif late[up]:
-                            sources.append({"item": item_id(up), "why": "late", "due_at": rows[up]["due_at"]})
-                        todo.append(up)
-                sources.sort(key=lambda s: item_num(s["item"]))
+            sources = risks.get(n, [])
+            if not sources and r["at_risk_from"] == "[]":
+                continue
             old = json.loads(r["at_risk_from"])
             if sources != old:
                 self._derived(c, n, {"at_risk_from": [old, sources]}, extra="at_risk_from = ?",

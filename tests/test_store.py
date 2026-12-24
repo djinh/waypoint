@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import random
+from datetime import timedelta
+
 import pytest
 
 from waypoint.errors import ApiError
+from waypoint.store import OPEN
+from waypoint.timeutil import fmt
 
 
 def test_create_defaults(store, mk):
@@ -493,3 +498,64 @@ def test_the_same_title_with_another_question_is_a_new_question(store, mk, who):
     assert (created, repeated, new) == (True, False, True)
     assert again["id"] == first["id"] != other["id"]
     assert [w["item"] for w in item["waits_on"]] == [first["id"], other["id"]]
+
+
+def _risks_walking_up(items: dict[str, dict], start: str) -> list[dict]:
+    """at_risk_from by its definition: from an open item up through every unmet item condition."""
+    if items[start]["state"] not in OPEN:
+        return []
+    found, seen, todo = [], set(), [start]
+    while todo:
+        for cond in items[todo.pop()]["waits_on"]:
+            up = cond.get("item")
+            if up is None or cond["met"] or up in seen:
+                continue
+            seen.add(up)
+            todo.append(up)
+            if items[up]["state"] == "dropped":
+                found.append({"item": up, "why": "dropped", "due_at": None})
+            elif items[up]["late"]:
+                found.append({"item": up, "why": "late", "due_at": items[up]["due_at"]})
+    return sorted(found, key=lambda f: int(f["item"][2:]))
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_at_risk_follows_its_definition_on_any_graph(store, mk, who, seed):
+    rnd = random.Random(seed)
+    me, ids, seen_risks = who("agent-a"), [], 0
+    for n in range(25):
+        extra = {}
+        if ids and rnd.random() < 0.8:
+            extra["waits_on"] = [{"item": i} for i in rnd.sample(ids, min(len(ids), rnd.randint(1, 3)))]
+        if rnd.random() < 0.3:
+            extra["due_at"] = fmt(store.now() + timedelta(hours=rnd.randint(1, 30)))
+        ids.append(mk("agent-a", f"Item {n}", **extra)["id"])
+    for step in range(30):
+        store.clock.advance(hours=1)
+        open_now = [i["id"] for i in store.items() if i["state"] in OPEN]
+        if not open_now:
+            break
+        iid, what = rnd.choice(open_now), rnd.random()
+        change = ({"state": "done"} if what < 0.25 else {"state": "dropped", "note": "not needed"} if what < 0.35
+                  else {"note": f"step {step}"})
+        store.patch_item(me, iid, change)
+        items = {i["id"]: i for i in store.items()}
+        for i, it in items.items():
+            assert it["at_risk_from"] == _risks_walking_up(items, i), (step, i)
+            seen_risks += len(it["at_risk_from"])
+    assert seen_risks  # the graph did hold late or dropped items that others wait on
+
+
+def test_a_long_chain_behind_a_late_item(store, mk, who):
+    first = mk("agent-a", "Item 0", due_at="2026-03-10T10:00:00Z")
+    prev = first
+    for n in range(1, 60):
+        prev = mk("agent-a", f"Item {n}", waits_on=[{"item": prev["id"]}])
+    store.clock.advance(hours=1)
+    store.patch_item(who("agent-a"), first["id"], {"note": "late now"})
+    source = [{"item": first["id"], "why": "late", "due_at": "2026-03-10T10:00:00Z"}]
+    assert all(i["at_risk_from"] == source for i in store.items() if i["id"] != first["id"])
+    # the next write changes nothing of it
+    before = {i["id"]: i["version"] for i in store.items()}
+    store.patch_item(who("agent-a"), first["id"], {"note": "again"})
+    assert {i["id"]: i["version"] for i in store.items()} == {**before, first["id"]: before[first["id"]] + 1}
