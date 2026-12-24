@@ -116,8 +116,11 @@ def test_an_answer_that_isnt_json_is_unavailable(two_servers, monkeypatch):
     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{}",  # what did arrive is valid JSON
     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{}\r\n0\r\n\r\n",
     b'HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{"items": [',
+    b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConte",  # http.client takes the end for the end of the headers
     b"",
-], ids=["cut off in a chunk", "no chunk size", "shorter than its length", "nothing"])
+], ids=["cut off in a chunk", "no chunk size", "shorter than its length", "headers only", "cut off in the headers",
+        "nothing"])
 def test_an_answer_cut_off_or_garbled_is_unavailable(two_servers, monkeypatch, answer):
     """Waypoint stopping halfway through an answer is "try again later", never half an answer."""
     monkeypatch.setattr(_Handler, "answer", answer)
