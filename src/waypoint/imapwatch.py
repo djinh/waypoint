@@ -326,9 +326,11 @@ class Mailbox:
     CLOSE (after EXAMINE, which removes nothing), LOGOUT. Never SELECT, FETCH, STORE, COPY or EXPUNGE.
     """
 
-    def __init__(self, cfg: Config, password: str, connect=imaplib.IMAP4_SSL, ssl_context=None):
+    def __init__(self, cfg: Config, password: str, connect=imaplib.IMAP4_SSL, ssl_context=None, renew=None):
         self.cfg = cfg
         self._password = password
+        self._renew = renew  # gets the password again (it may have been changed since the start)
+        self._refused = False  # the last login was refused
         self._connect = connect
         self._ctx = ssl_context
         self.conn = None
@@ -361,16 +363,35 @@ class Mailbox:
     def _open(self):
         if self.conn is not None:
             return self.conn
+        if self._refused and self._renew is not None:
+            # never go on with an old password: enough refused logins can lock the account
+            try:
+                self._password = self._renew()
+            except (PasswordUnavailable, ConfigError) as exc:
+                raise MailUnavailable(f"login refused, and no password now: {exc}") from None
+            except OSError as exc:
+                raise MailUnavailable(f"login refused, and no password now: {type(exc).__name__}") from None
         try:
             conn = self._connect(self.cfg.host, self.cfg.port, ssl_context=self.context(), timeout=NETWORK_TIMEOUT)
         except Exception as exc:
             raise MailUnavailable(f"connect: {type(exc).__name__}") from None
         self.conn = conn
-        self._step("login", conn.login, self.cfg.user, self._password)
+        self._step("login", self._login, conn)
         # imaplib keeps the capabilities of the greeting; many servers name UNSELECT only after login
         data = self._step("capability", conn.capability)
         self.caps = set(b" ".join(d for d in data if isinstance(d, bytes)).decode("ascii", "replace").upper().split())
         return conn
+
+    def _login(self, conn):
+        try:
+            answer = conn.login(self.cfg.user, self._password)
+        except imaplib.IMAP4.abort:  # the connection broke: that says nothing about the password
+            raise
+        except imaplib.IMAP4.error:
+            self._refused = True
+            raise
+        self._refused = False
+        return answer
 
     def drop(self) -> None:
         """Forget the connection (after a failure, or to stop): a polite LOGOUT, errors ignored."""
@@ -571,6 +592,7 @@ class Watcher:
     clock: object = _now
     state: State = field(default_factory=State)
     unsaved: bool = False  # the state in memory is newer than the file
+    asked: str | None = None  # the note of an item whose creation got no answer: it may exist
 
     def save(self) -> None:
         self.unsaved = True
@@ -627,7 +649,15 @@ class Watcher:
             s.uidnext, s.since = new_base, fmt(now)
             self.save()
             return
-        item = self._find_open() or self._create(count, parse_ts(s.since), now)
+        found = self._find_open()
+        if found is not None and (self.asked is None or found.get("note") != self.asked):
+            # another watcher's, or one from before a lost state file: it doesn't tell of this mail.
+            # Follow it, but keep the baseline, so the mail gets its own item once this one is closed.
+            s.open_item = found["id"]
+            self.save()
+            return
+        item = found["id"] if found is not None else self._create(count, parse_ts(s.since), now)
+        self.asked = None
         s.open_item, s.uidnext, s.since, s.last_item_at = item, new_base, fmt(now), fmt(now)
         self.save()
 
@@ -641,21 +671,26 @@ class Watcher:
             return True  # can't tell: no new item rather than a second one
         return it.get("state") in OPEN
 
-    def _find_open(self) -> str | None:
+    def _find_open(self) -> dict | None:
         """An open item of the owner on the track with this title: one that this watcher created but
-        whose answer was lost, or one from before a lost state file. It covers the new mail too."""
+        whose answer was lost, one from before a lost state file, or another watcher's."""
         got = self.client.request("GET", "/v1/items", query={"owner": self.cfg.owner, "track": self.cfg.track,
                                                              "state": ",".join(OPEN), "limit": 2000})
         for it in got.get("items", []):
             if it.get("title") == self.cfg.title and it.get("state") in OPEN:
                 log.info("%s is already open for %s; not creating another", it["id"], self.cfg.owner)
-                return it["id"]
+                return it
         return None
 
     def _create(self, count: int, since: datetime, now: datetime) -> str:
         body = {"track": self.cfg.track, "title": self.cfg.title, "kind": "task", "owner": self.cfg.owner,
                 "note": note_text(count, since, now), "wake_at": fmt(now + self.cfg.wake)}
-        it = self.client.request("POST", "/v1/items", body)
+        self.asked = body["note"]
+        try:
+            it = self.client.request("POST", "/v1/items", body)
+        except ApiFailure:
+            self.asked = None  # refused: nothing was created
+            raise
         log.info("%s created for %s: %d new message(s)", it["id"], self.cfg.owner, count)
         return it["id"]
 
@@ -705,14 +740,18 @@ class Watcher:
 def build(cfg: Config, connect=imaplib.IMAP4_SSL, ssl_context=None, check_only: bool = False) -> Watcher:
     """Read the token and the password (refusing files others may read) and put the watcher together."""
     token = read_secret(cfg.token_file, "token")
-    if cfg.password_command:
-        password = run_password_command(cfg.password_command)
-    else:
-        password = read_secret(cfg.password_file, "password", ascii_only=True)
+
+    def get_password() -> str:
+        if cfg.password_command:
+            return run_password_command(cfg.password_command)
+        return read_secret(cfg.password_file, "password", ascii_only=True)
+
+    password = get_password()
     if cfg.ca_file and not os.path.isfile(os.path.expanduser(cfg.ca_file)):
         raise ConfigError(f"imap.ca_file: no such file {cfg.ca_file}")
     client = WaypointClient(cfg.url, token, timeout=NETWORK_TIMEOUT)
-    return Watcher(cfg, client, Mailbox(cfg, password, connect=connect, ssl_context=ssl_context),
+    return Watcher(cfg, client, Mailbox(cfg, password, connect=connect, ssl_context=ssl_context,
+                                        renew=get_password),
                    state=load_state(cfg.state_path(), set_aside=not check_only))
 
 

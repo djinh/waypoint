@@ -28,7 +28,7 @@ import pytest
 
 from waypoint import imapwatch
 from waypoint.client import ApiFailure, Unavailable, WaypointClient
-from waypoint.imapwatch import Config, MailUnavailable, Mailbox, State, Watcher
+from waypoint.imapwatch import Config, MailUnavailable, Mailbox, PasswordUnavailable, State, Watcher
 from waypoint.timeutil import fmt
 
 T0 = datetime(2026, 3, 10, 9, 30, tzinfo=timezone.utc)  # the server fixture's clock starts here too
@@ -432,6 +432,11 @@ def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who
     w.round()
     [it] = open_items(store, who)
     assert w.state.open_item == it["id"]
+    # it was this mail's own item: closing it leaves nothing to tell
+    close(store, who, it["id"])
+    clock.advance(hours=1)
+    w.round()
+    assert open_items(store, who) == [] and w.state.uidnext == srv.next_uid
 
 
 def test_a_lost_state_file_adopts_the_open_item(setup, srv, store, who, tmp_path):
@@ -447,6 +452,48 @@ def test_a_lost_state_file_adopts_the_open_item(setup, srv, store, who, tmp_path
     srv.deliver()
     w2.round()
     assert [i["id"] for i in open_items(store, who)] == [it["id"]] and w2.state.open_item == it["id"]
+
+
+def test_an_open_item_of_another_watcher_does_not_swallow_the_mail(setup, srv, store, who):
+    """Two mailboxes, one owner, track and title: the second one's mail is told once the first item closes."""
+    make, clock = setup
+    other = store.create_item(who("agent-b"), {"track": "release", "title": "New mail to read", "kind": "task",
+                                               "owner": "agent-a", "note": "3 new since 07:00 UTC"})
+    w = make()
+    w.round()
+    before = (w.state.uidnext, w.state.since)
+    srv.deliver(5)
+    w.round()
+    w.round()
+    assert [i["id"] for i in open_items(store, who)] == [other["id"]]  # one open item is enough for now
+    assert w.state.open_item == other["id"] and (w.state.uidnext, w.state.since) == before
+    close(store, who, other["id"])
+    w.round()
+    [it] = open_items(store, who)
+    assert it["note"].startswith("5 new since") and w.state.open_item == it["id"]
+
+
+def test_a_refused_create_is_not_taken_for_a_lost_one(setup, srv, store, who, tokens, server):
+    make, clock = setup
+
+    class Refuse:
+        def __init__(self, inner):
+            self.inner, self.refusals = inner, 1
+
+        def request(self, method, path, body=None, query=None, timeout=None):
+            if method == "POST" and self.refusals:
+                self.refusals -= 1
+                raise ApiFailure(400, "invalid", "no")
+            return self.inner.request(method, path, body, query, timeout)
+
+    w = make(client=Refuse(WaypointClient(server.base, tokens["agent-c"], timeout=10)))
+    w.round()
+    srv.deliver()
+    with pytest.raises(ApiFailure):
+        w.round()
+    assert w.asked is None
+    w.round()
+    assert len(open_items(store, who)) == 1 and w.asked is None
 
 
 def test_only_read_only_commands_and_never_select(setup, srv, store, who):
@@ -568,6 +615,74 @@ def test_the_password_never_shows(setup, srv, caplog, tmp_path, capsys):
     w.run(stop=lambda: len(slept) >= 2, sleep=slept.append)
     assert PASSWORD not in caplog.text and PASSWORD not in repr(w.mailbox) and PASSWORD not in repr(w)
     assert "AUTHENTICATIONFAILED" not in caplog.text  # the server's own words are not passed on
+
+
+def renewing(w, *answers):
+    """W's mailbox gets its password again from ANSWERS, one per call; an exception is raised."""
+    left = list(answers)
+
+    def renew():
+        got = left.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    w.mailbox._renew = renew
+    return left
+
+
+def test_a_refused_login_gets_the_password_again(setup, srv, caplog):
+    make, clock = setup
+    w = make()
+    w.round()
+    assert srv.passwords == [PASSWORD]
+    left = renewing(w, PasswordUnavailable("imap.password_command (pass): exited with status 2"),
+                    OSError(5, "with " + PASSWORD), "n3w-secret", "never asked")
+    srv.login_ok = False
+    w.mailbox.drop()
+    with pytest.raises(MailUnavailable, match="^login: error$"):
+        w.round()
+    connects = srv.connects
+    with pytest.raises(MailUnavailable, match="no password now: .*exited with status 2"):
+        w.round()
+    with pytest.raises(MailUnavailable, match="no password now: OSError$"):
+        w.round()
+    assert srv.connects == connects  # no login with the old one meanwhile
+    srv.login_ok = True
+    w.round()
+    assert srv.passwords == [PASSWORD, PASSWORD, "n3w-secret"]
+    w.mailbox.drop()
+    w.round()  # it works: kept, not asked for again
+    assert srv.passwords[-1] == "n3w-secret" and left == ["never asked"]
+
+
+def test_a_connection_lost_at_login_does_not_ask_for_the_password(setup, srv, monkeypatch):
+    make, clock = setup
+    w = make()
+    left = renewing(w, "never asked")
+
+    def login(self, user, password):
+        raise imaplib.IMAP4.abort("socket error: EOF")
+
+    with monkeypatch.context() as m:
+        m.setattr(FakeIMAP, "login", login)
+        with pytest.raises(MailUnavailable):
+            w.round()
+    w.round()
+    assert left == ["never asked"] and srv.passwords == [PASSWORD]
+
+
+def test_build_reads_a_changed_password_file(tmp_path, srv, server, tokens):
+    private(tmp_path / "w.token", tokens["agent-c"] + "\n")
+    secret = private(tmp_path / "imap.pass", "old-secret\n")
+    w = imapwatch.build(make_cfg(tmp_path, url=server.base), connect=srv.connect)
+    srv.login_ok = False
+    with pytest.raises(MailUnavailable):
+        w.mailbox.status()
+    secret.write_text("n3w-secret\n")
+    srv.login_ok = True
+    w.mailbox.status()
+    assert srv.passwords == ["old-secret", "n3w-secret"]
 
 
 @pytest.mark.parametrize("answer", [b"9" * 5000, b"4 4294967296", b"4 0", b"4 x5", b"4 -5"])
