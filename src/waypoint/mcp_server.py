@@ -24,7 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from .client import ApiFailure, Unavailable, WaypointClient, read_token
-from .present import InputError, answer_line, flat, item_id, message_line, recurrence_id, recurrence_line, to_schedule, line, local, to_answer_at, to_condition, to_ts, to_when
+from .present import InputError, answer_line, flat, item_id, message_line, recurrence_id, recurrence_line, to_schedule, line, local, to_answer_at, to_condition, to_end, to_ts, to_wake, to_when
 from .schema import limits
 
 INSTRUCTIONS = ("Waypoint keeps your open items, what waits on what, and wakes you at the right time. "
@@ -165,7 +165,7 @@ def build(client: WaypointClient, me: str) -> MCPServer:
         return "\n".join(out)
 
     @tool(description="Add an item. kind: task|decision|approval|event. waits_on: item ids (W-12) or times. "
-                             "when: a day (2026-03-12) or a time; due/wake: times (local if no zone).",
+                             "when, due: a day (2026-03-12; due by its end) or a time; wake: a time (local if no zone).",
                  structured_output=False)
     def wp_add(title: Title, track: str, kind: str = "task", owner: str | None = None, label: Label = None,
                waits_on: list[str] | None = None, due: str | None = None, wake: str | None = None,
@@ -175,7 +175,7 @@ def build(client: WaypointClient, me: str) -> MCPServer:
             raise ToolError("until needs when")
         body: dict = {"title": title, "track": track, "kind": kind}
         if running_until:
-            body.update(state="running", running_until=to_ts(running_until))
+            body.update(state="running", running_until=to_end(running_until))
         if owner:
             body["owner"] = owner
         if label:
@@ -183,9 +183,9 @@ def build(client: WaypointClient, me: str) -> MCPServer:
         if waits_on:
             body["waits_on"] = [to_condition(w) for w in waits_on]
         if due:
-            body["due_at"] = to_ts(due)
+            body["due_at"] = to_end(due)
         if wake:
-            body["wake_at"] = to_ts(wake)
+            body["wake_at"] = to_wake(wake)
         if when:
             body["when"] = to_when(when, until)
         if note:
@@ -205,7 +205,7 @@ def build(client: WaypointClient, me: str) -> MCPServer:
             raise ToolError("until needs when")
         body: dict = {}
         if running_until:
-            body["running_until"] = to_ts(running_until)
+            body["running_until"] = to_end(running_until)
         if answer_at is not None:
             body["answer_at"] = to_answer_at(answer_at)
         for key, val in (("state", state), ("title", title), ("owner", owner)):
@@ -215,9 +215,9 @@ def build(client: WaypointClient, me: str) -> MCPServer:
             if val is not None:
                 body[key] = val or None
         if due is not None:
-            body["due_at"] = to_ts(due) if due else None
+            body["due_at"] = to_end(due) if due else None
         if wake is not None:
-            body["wake_at"] = to_ts(wake) if wake else None
+            body["wake_at"] = to_wake(wake) if wake else None
         if when is not None:
             body["when"] = to_when(when, until) if when else None
         if add_waits_on:
@@ -259,14 +259,14 @@ def build(client: WaypointClient, me: str) -> MCPServer:
             if track:
                 body["track"] = track
             if due:
-                body["due_at"] = to_ts(due)
+                body["due_at"] = to_end(due)
             got = api("POST", f"/v1/items/{item_id(for_item)}/ask", body)  # one step on the server
             return f"Asked {human}: {got['asked']['id']} {got['asked']['title']}. {got['item']['id']} waits on it."
         if not track:
             raise ToolError("give for_item (the item that waits on the answer) or a track")
         body = {"owner": human, "track": track, "title": title, "kind": "decision", "question": q, **extra}
         if due:
-            body["due_at"] = to_ts(due)
+            body["due_at"] = to_end(due)
         asked = api("POST", "/v1/items", body)
         return f"Asked {human}: {asked['id']} {asked['title']}."
 

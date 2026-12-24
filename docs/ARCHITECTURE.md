@@ -362,8 +362,9 @@ from `WAYPOINT_TOKEN_FILE` (default `~/.config/waypoint/tokens/<name>.token`). I
 (`wp_mine`, `wp_list`, `wp_get`, `wp_add`, `wp_update`, `wp_done`, `wp_ask`, `wp_messages`, `wp_recur`) each make one to a
 few API calls and answer in short text, one line per item; descriptions stay under 200 characters
 because they cost context in every session. Its only conveniences are on input: item ids and times
-as plain strings (a time without a zone is read in the machine's local zone), a day for `when`, and
-an empty string to clear a field. Every rule is the daemon's. Errors are the API's code and message,
+as plain strings (a time without a zone is read in the machine's local zone), a day for `when`, a day
+for a due time or an "until", meaning its end (a wake-up needs a time), and an empty string to clear a
+field. Every rule is the daemon's. Errors are the API's code and message,
 or "Waypoint unavailable".
 
 ## The event stream

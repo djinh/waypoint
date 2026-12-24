@@ -4,7 +4,7 @@ on one line. Conveniences only; the daemon checks everything."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 
 class InputError(ValueError):
@@ -75,6 +75,27 @@ def to_ts(value: str) -> str:
     return f"{u.year:04d}-{u.month:02d}-{u.day:02d}T{u.hour:02d}:{u.minute:02d}:{u.second:02d}Z"
 
 
+def _is_day(value: str) -> bool:
+    try:
+        date.fromisoformat(value.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def to_end(value: str) -> str:
+    """A time something is due or lasts until. A day alone means its end (23:59:59 local), not its
+    first minute: an item due on the 12th isn't late on the 12th."""
+    return to_ts(f"{date.fromisoformat(value.strip())}T23:59:59") if _is_day(value) else to_ts(value)
+
+
+def to_wake(value: str) -> str:
+    """A time to be woken. A day alone would mean midnight, which nobody means: refused."""
+    if _is_day(value):
+        raise InputError(f"wake: {value.strip()} is a day; give a time too, e.g. {value.strip()}T09:00")
+    return to_ts(value)
+
+
 def to_condition(value: str) -> dict:
     v = value.strip()
     return {"item": v} if _ITEM.match(v) else {"time": to_ts(v)}
@@ -83,7 +104,7 @@ def to_condition(value: str) -> dict:
 def to_when(start: str, end: str | None) -> dict:
     if _DAY.match(start.strip()):
         return {"start": start.strip(), "end": end.strip() if end else None, "precision": "day"}
-    return {"start": to_ts(start), "end": to_ts(end) if end else None, "precision": "minute"}
+    return {"start": to_ts(start), "end": to_end(end) if end else None, "precision": "minute"}
 
 
 def local(ts: str | None) -> str:
