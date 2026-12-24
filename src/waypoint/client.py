@@ -96,8 +96,14 @@ class WaypointClient:
         try:
             with _OPENER.open(req, timeout=timeout or self.timeout) as resp:
                 payload = resp.read(MAX_ANSWER + 1)
+                missing = resp.length  # of its Content-Length; None without one
+                chunked = resp.chunked
             if len(payload) > MAX_ANSWER:
                 raise ApiFailure(200, "invalid", f"the answer is larger than {MAX_ANSWER >> 20} MiB; narrow the request")
+            # read(n) says nothing when the connection drops early. "No body" counts only when the
+            # answer said so: with nothing at all, even its headers may have been cut off.
+            if missing or (missing is None and not chunked and not payload):
+                raise Unavailable()
         except urllib.error.HTTPError as e:
             raise self._failure(e) from None
         except (urllib.error.URLError, OSError, socket.timeout, http.client.HTTPException):
