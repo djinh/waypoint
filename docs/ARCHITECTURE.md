@@ -143,7 +143,8 @@ the signal until the wait is over or the earliest lease runs out. `Outbox.add()`
 for every new message, from whatever thread wrote it (`call_soon_threadsafe`), so a long-poll
 answers within moments of a message falling due and holds no thread while it waits. Nothing is
 handed out until the answer is being built, so a client that disconnects loses nothing: its
-messages come again when their leases run out.
+messages come again when their leases run out. A poll that has waited checks its token again before
+it looks, so a deliverer that was retired or got a new token meanwhile is handed nothing.
 
 Withdrawal is hooked to the store: `Store.change_listeners` (the owner changed an item, someone
 closed it, or it got a new due time) and the transitions (an item went back to `waiting`). A
