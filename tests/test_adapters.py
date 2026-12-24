@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from waypoint import adapters
 from waypoint.adapters import (_ANSI, _RULE, DELIVERED, PENDING, RETRY, PushAdapter, TmuxAdapter, Undeliverable, WebhookAdapter,
                                input_box, input_is_empty, one_line)
 
@@ -407,6 +411,94 @@ def test_unreachable_endpoint_is_retried():
     url = t.url
     t.close()
     assert PushAdapter(url, timeout=2).deliver(DELIVERY) == RETRY
+
+
+class Drip:
+    """An endpoint that sends FIRST at once and then one byte of a header every 0.1 s, for ever."""
+
+    def __init__(self, first: bytes, tls: ssl.SSLContext | None = None):
+        self.first, self.tls, self.stop = first, tls, threading.Event()
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        try:
+            conn, _ = self.sock.accept()
+            with conn:
+                if self.tls:
+                    conn = self.tls.wrap_socket(conn, server_side=True)
+                conn.recv(65536)
+                conn.sendall(self.first)
+                while not self.stop.wait(0.1):
+                    conn.sendall(b"x")
+        except OSError:
+            pass  # the adapter hung up
+
+    def close(self):
+        self.stop.set()
+        self.sock.close()
+        self.thread.join(5)
+        assert not self.thread.is_alive()
+
+
+@pytest.fixture
+def drip():
+    made = []
+
+    def make(first, tls=None):
+        made.append(Drip(first, tls))
+        return made[-1]
+
+    yield make
+    for d in made:
+        d.close()
+
+
+@pytest.mark.parametrize("first,result", [(b"", RETRY), (b"HTTP/1.1 503 Busy\r\nX-Slow: ", RETRY),
+                                          (b"HTTP/1.1 200 OK\r\nX-Slow: ", DELIVERED)])
+def test_a_dripping_endpoint_is_cut_off(drip, first, result):
+    # every read gets something within the timeout; a status that did arrive counts
+    d = drip(first)
+    t0 = time.monotonic()
+    assert WebhookAdapter(f"http://127.0.0.1:{d.port}/hook", timeout=0.5).deliver(DELIVERY) == result
+    assert 1.4 < time.monotonic() - t0 < 5
+    d.thread.join(5)
+    assert not d.thread.is_alive()  # the endpoint saw the connection end
+
+
+def test_a_dripping_tls_endpoint_is_cut_off(drip, tmp_path, monkeypatch):
+    if shutil.which("openssl") is None:
+        pytest.skip("needs openssl to make a certificate")
+    crt, key = tmp_path / "s.pem", tmp_path / "s.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                    "-keyout", str(key), "-out", str(crt)], check=True, capture_output=True, timeout=30)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt, key)
+    trusting = urllib.request.build_opener(adapters._NoRedirect, adapters._HTTPHandler, adapters._HTTPSHandler(
+        context=ssl.create_default_context(cafile=str(crt))))
+    url = "https://localhost:{}/hook"
+    # the certificate is still checked
+    assert WebhookAdapter(url.format(drip(b"HTTP/1.1 200 OK\r\n\r\n", ctx).port), timeout=2).deliver(DELIVERY) == RETRY
+    monkeypatch.setattr(adapters, "_POST_OPENER", trusting)
+    assert WebhookAdapter(url.format(drip(b"HTTP/1.1 200 OK\r\n\r\n", ctx).port)).deliver(DELIVERY) == DELIVERED
+    t0 = time.monotonic()
+    assert WebhookAdapter(url.format(drip(b"", ctx).port), timeout=0.5).deliver(DELIVERY) == RETRY
+    assert 1.4 < time.monotonic() - t0 < 5
+
+
+def test_no_timer_is_left_after_a_post(target):
+    before = threading.active_count()
+    assert WebhookAdapter(target.url, timeout=60).deliver(DELIVERY) == DELIVERED
+    t = Target()
+    t.close()
+    assert WebhookAdapter(t.url, timeout=60).deliver(DELIVERY) == RETRY
+    deadline = time.monotonic() + 5
+    while threading.active_count() > before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert threading.active_count() <= before
 
 
 # ---------------------------------------------------------------------- a session started with a name
