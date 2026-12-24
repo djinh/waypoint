@@ -204,7 +204,7 @@ colour. During a turn the prompt sign `❯` itself may have that grey; it still 
 - No turn is running. During a turn, Claude Code's status line above the box shows a verb (or a few
   words) with "…" and the elapsed time; a task list may sit between it and the box, so the last 12
   non-empty lines above the box are searched. The start of a turn shows no time yet, so `esc to
-  interrupt` in the footer below the box counts too. A line typed then can be taken as a paste and lose its
+  interrupt` in the footer below the box counts too, and so does the grey prompt sign. A line typed then can be taken as a paste and lose its
   `Enter`, and the session would only read it at the end of the turn anyway.
 - Nothing is left in the box after the prompt sign.
 - No line of the adapter's own is pending in this pane, and the pane is not on hold (both below).

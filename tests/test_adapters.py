@@ -1802,6 +1802,7 @@ STATUS_HOOK = "✶ Cogitating… \x1b[38;5;240m(running PreToolUse hook · 3s ·
 STATUS_BARE = "✶ Ebbing…"  # the start of a turn
 FOOTER = "  ⏵⏵ bypass permissions on \x1b[38;5;240m(shift+tab to cycle)\x1b[39m"
 FOOTER_BUSY = "  ⏵⏵ bypass permissions on \x1b[38;5;240m(shift+tab to cycle) · esc to interrupt\x1b[39m"
+FOOTER_CUT = "  ⏵⏵ bypass permissions on \x1b[38;5;240m· esc to i…\x1b[39m"  # 40 columns wide
 
 
 def grey_prompt(typed: str = "", status: str = STATUS_TIMED, footer: str = FOOTER) -> str:
@@ -1828,20 +1829,30 @@ def test_a_pane_with_a_grey_prompt_sign_is_busy_not_unreadable():
     assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == BUSY and fake.sent() == []
 
 
-@pytest.mark.parametrize("status,footer", [(STATUS_TIMED, FOOTER), (STATUS_HOOK, FOOTER),
-                                           (STATUS_BARE, FOOTER_BUSY), ("", FOOTER_BUSY)])
-def test_a_running_turn_is_seen_by_its_status_line_or_its_footer(status, footer):
-    assert pane_busy(grey_prompt(status=status, footer=footer))
-    fake = FakeTmux([grey_prompt(status=status, footer=footer)])
+def plain_prompt(**kw) -> str:
+    """The same pane with the prompt sign in the default colour, as it is when idle."""
+    return grey_prompt(**kw).replace("\x1b[38;5;240m❯\u00a0\x1b[39m", "\x1b[39m❯\u00a0")
+
+
+@pytest.mark.parametrize("screen", [
+    plain_prompt(status=STATUS_TIMED), plain_prompt(status=STATUS_HOOK),   # by the status line alone
+    plain_prompt(status=STATUS_BARE, footer=FOOTER_BUSY),                  # by the footer alone
+    grey_prompt(status=STATUS_BARE, footer=FOOTER_CUT), grey_prompt(status=""),  # by the grey sign alone
+], ids=["time", "hook", "footer", "sign, footer cut off", "sign"])
+def test_a_running_turn_is_seen_by_each_of_its_signs(screen):
+    assert pane_busy(screen)
+    fake = FakeTmux([screen])
     assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == BUSY and fake.sent() == []
 
 
-@pytest.mark.parametrize("status", ["", "✻ Worked for 14s", "● press esc to interrupt", "* Loading the page…"])
+@pytest.mark.parametrize("status", ["", "✻ Worked for 14s", "● press esc to interrupt", "* Loading the page…",
+                                    "  Footer: (shift+tab to cycle) · esc to interrupt"])
 def test_an_idle_pane_isnt_busy_for_what_its_output_says(status):
-    assert not pane_busy(grey_prompt(status=status))
+    assert not pane_busy(plain_prompt(status=status)) and input_is_empty(plain_prompt(status=status))
 
 
-@pytest.mark.parametrize("status,footer", [(STATUS_TIMED, FOOTER), (STATUS_HOOK, FOOTER), (STATUS_BARE, FOOTER_BUSY)])
+@pytest.mark.parametrize("status,footer", [(STATUS_TIMED, FOOTER), (STATUS_HOOK, FOOTER), (STATUS_BARE, FOOTER_BUSY),
+                                           (STATUS_BARE, FOOTER_CUT)])
 def test_a_line_that_starts_a_turn_with_a_grey_prompt_sign_is_delivered(status, footer):
     """The session took the line at once, but neither its box nor the start of the turn was recognised,
     so the line was reported "typed, but not confirmed"."""

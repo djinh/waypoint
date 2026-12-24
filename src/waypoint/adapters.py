@@ -66,7 +66,8 @@ class _Typed:
 # typed text after that must not be swallowed up to a later ESC[39m.
 _ANSI_DIM = re.compile(r"\x1b\[2m.*?\x1b\[(?:0|22)m|\x1b\[38;5;240m[^\x1b]*\x1b\[39m", re.S)
 # While a turn runs, Claude Code (seen in 2.1.357) draws the prompt sign in that same grey 240: "❯" at the
-# start of the line is the prompt, never part of a suggestion, so the grey counts only from behind it.
+# start of the line is the prompt, never part of a suggestion, so the grey counts only from behind it. Idle,
+# the sign has the default colour (never grey 240 in any idle pane seen), so the grey also tells of a turn.
 _GREY_PROMPT = re.compile(r"^((?:\s|\x1b\[[0-9;]*m)*)(\x1b\[38;5;240m)(\s*❯)")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # A horizontal rule of the input box: dashes only, or (a session started with a name) dashes with a
@@ -84,7 +85,8 @@ _PROMPT = re.compile(r"^\s*[❯>]")
 _BUSY = re.compile(r"^\s*[·✢✳✶✻✽*]\s+\S[^…\n]{0,80}?…\s*\((?:running [^·()\n]{1,60} · )?"
                    r"(?:(?:\d+h\s*)?(?:\d+m\s*)?\d+s(?=\s*(?:·|\)))|esc to interrupt)")
 # At the start of a turn the status line is only "✶ Ebbing…", for as long as the first answer takes. Then
-# the footer below the box tells: "… · esc to interrupt" is there during a turn and never when idle.
+# the footer below the box tells: "… · esc to interrupt" is there during a turn and never when idle. A
+# very narrow pane cuts it off ("esc to i…" at 40 columns); the grey prompt sign is left then.
 _BUSY_FOOTER = re.compile(r"(?:^|·)\s*esc to interrupt\b")
 BUSY_LOOK_BACK = 12  # non-empty lines above the box searched for the status line
 # A line submitted while a turn runs leaves the box and waits above it, marked "⎿  Queued · …"
@@ -119,14 +121,19 @@ def input_box(capture: str) -> list[str] | None:
 
 
 def pane_busy(capture: str) -> bool:
-    """True if the lines just above the input box, or the footer below it, show a turn running. A line
-    typed then can be taken as a paste and lose its Enter, so the adapter waits until the session is idle."""
-    lines = [_ANSI.sub("", line) for line in capture.splitlines()]
+    """True if the lines just above the input box, its grey prompt sign or the footer below it show a turn
+    running. A line typed then can be taken as a paste and lose its Enter, so the adapter waits until the
+    session is idle."""
+    raw = capture.splitlines()
+    lines = [_ANSI.sub("", line) for line in raw]
     rules = [i for i, line in enumerate(lines) if _RULE.match(line)]
     if len(rules) < 2:
         return False
-    above = [line for line in lines[:rules[-2]] if line.strip()][-BUSY_LOOK_BACK:]
-    return any(_BUSY.search(x) for x in above) or any(_BUSY_FOOTER.search(x) for x in lines[rules[-1] + 1:])
+    top, bottom = rules[-2], rules[-1]
+    if _GREY_PROMPT.match(raw[top + 1]):
+        return True
+    above = [line for line in lines[:top] if line.strip()][-BUSY_LOOK_BACK:]
+    return any(_BUSY.search(x) for x in above) or any(_BUSY_FOOTER.search(x) for x in lines[bottom + 1:])
 
 
 def queued(capture: str, line: str) -> bool:
