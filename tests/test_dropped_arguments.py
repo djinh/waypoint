@@ -10,7 +10,7 @@ import pytest
 from waypoint import wp
 from waypoint.client import WaypointClient
 from waypoint.mcp_server import build
-from waypoint.present import to_end, to_ts, to_when
+from waypoint.present import InputError, to_condition, to_end, to_ts, to_wake, to_when
 from waypoint.recurrences import Recurrences
 
 from test_mcp import call
@@ -204,6 +204,35 @@ def test_a_day_as_the_end_of_a_window_or_a_run_means_its_end():
     assert to_when("2026-03-12", "2026-03-13") == {"start": "2026-03-12", "end": "2026-03-13", "precision": "day"}
     assert to_end("20260312") == to_end("2026-03-12") == local_ts("2026-03-12T23:59:59")
     assert to_end("2026-03-12T14:00:00Z") == "2026-03-12T14:00:00Z"
+
+
+@pytest.mark.parametrize("value", ["2026-03-12Z", "2026-03-12z", "2026-03-12+05:30", "2026-03-12-05:00",
+                                   "2026-03-12+01", "20260312Z", " 2026-03-12+0100 "])
+def test_a_day_with_a_zone_is_refused_not_misread(value):
+    for read in (to_ts, to_end, to_wake, to_condition, lambda v: to_when(v, None), lambda v: to_when("2026-03-11T09:00", v)):
+        with pytest.raises(InputError, match="is a day with a zone; give a time too, e.g. 2026-?03-?12T09:00[Z+-]"):
+            read(value)
+
+
+@pytest.mark.parametrize("value", ["2026-03-12x09:00", "2026-03-12_09:00", "2026-W11-4Z", "2026-03-12-", "2026-03", "Z", ""])
+def test_only_a_t_or_a_space_goes_between_day_and_time(value):
+    with pytest.raises(InputError, match="not a time"):
+        to_ts(value)
+
+
+def test_times_with_and_without_a_zone():
+    want = "2026-03-12T08:00:00Z"
+    for v in ("2026-03-12T08:00Z", "2026-03-12 08:00Z", "2026-03-12t08:00z", "2026-03-12T09:00+01:00",
+              "2026-03-12 03:00:00-05:00", "20260312T0800Z", " 2026-03-12T08:00:00.5Z "):
+        assert to_ts(v) == want, v
+    assert to_ts("2026-03-12") == to_ts("2026-03-12T00:00") == to_ts("2026-03-12 00:00:00")
+
+
+def test_the_suggested_time_is_accepted(run, tracks, store):
+    code, out, err = run("agent-a", "add", "Look", "--track", "release", "--wake", "2026-03-12+05:30")
+    assert code == 2 and out == "" and store.items() == []
+    assert run("agent-a", "add", "Look", "--track", "release", "--wake", err.rsplit("e.g. ", 1)[1])[0] == 0
+    assert store.get_item("W-1")["wake_at"] == "2026-03-12T03:30:00Z"
 
 
 def test_a_day_as_wake_is_refused(run, server, tokens, tracks, store):
