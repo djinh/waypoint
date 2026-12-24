@@ -1,4 +1,5 @@
-"""Refusing arguments that would otherwise be dropped: --until without --when, and state on recurrence create."""
+"""Arguments that would otherwise be dropped or misread: --until without --when, state on recurrence
+create, and a day where a time is wanted."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 from waypoint import wp
 from waypoint.client import WaypointClient
 from waypoint.mcp_server import build
+from waypoint.present import to_end, to_ts, to_when
 from waypoint.recurrences import Recurrences
 
 from test_mcp import call
@@ -154,3 +156,41 @@ def test_checks_happen_before_any_request(tmp_path, monkeypatch):
     ):
         err, text = call(a, tool, **kw)
         assert err and msg in text
+
+
+# ---------------------------------------------------------------------- a day where a time is wanted
+
+
+def local_ts(text: str) -> str:
+    return to_ts(text)  # this machine's zone, whatever it is
+
+
+def test_a_day_as_due_means_its_end(run, server, tokens, tracks, store):
+    end = local_ts("2026-03-12T23:59:59")
+    assert run("agent-a", "add", "Report", "--track", "release", "--due", "2026-03-12")[0] == 0
+    assert run("agent-a", "add", "Report 2", "--track", "release")[0] == 0
+    assert run("agent-a", "update", "W-2", "--due", " 2026-03-12 ")[0] == 0
+    mcp = build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a")
+    assert not call(mcp, "wp_add", title="Report 3", track="release", due="2026-03-12")[0]
+    assert not call(mcp, "wp_add", title="Report 4", track="release")[0]
+    assert not call(mcp, "wp_update", id="W-4", due="2026-03-12")[0]
+    assert [store.get_item(f"W-{n}")["due_at"] for n in (1, 2, 3, 4)] == [end] * 4
+    # a time stays the time it is, midnight included
+    assert run("agent-a", "update", "W-1", "--due", "2026-03-12T00:00")[0] == 0
+    assert store.get_item("W-1")["due_at"] == local_ts("2026-03-12T00:00:00")
+
+
+def test_a_day_as_the_end_of_a_window_or_a_run_means_its_end():
+    assert to_when("2026-03-12T14:00", "2026-03-13")["end"] == local_ts("2026-03-13T23:59:59")
+    assert to_when("2026-03-12", "2026-03-13") == {"start": "2026-03-12", "end": "2026-03-13", "precision": "day"}
+    assert to_end("20260312") == to_end("2026-03-12") == local_ts("2026-03-12T23:59:59")
+    assert to_end("2026-03-12T14:00:00Z") == "2026-03-12T14:00:00Z"
+
+
+def test_a_day_as_wake_is_refused(run, server, tokens, tracks, store):
+    code, out, err = run("agent-a", "add", "Look", "--track", "release", "--wake", "2026-03-12")
+    assert code == 2 and out == "" and "2026-03-12 is a day; give a time too, e.g. 2026-03-12T09:00" in err
+    mcp = build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a")
+    failed, text = call(mcp, "wp_add", title="Look", track="release", wake="2026-03-12")
+    assert failed and "is a day; give a time too" in text
+    assert store.items() == []

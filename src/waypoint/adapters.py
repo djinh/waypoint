@@ -14,7 +14,9 @@ import json
 import logging
 import math
 import re
+import socket
 import subprocess
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -673,7 +675,65 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_POST_OPENER = urllib.request.build_opener(_NoRedirect)
+class _TotalLimit:
+    """An HTTP connection that is cut TOTAL times its timeout after it starts to connect. The timeout
+    itself is for each read, so an endpoint that sends a byte now and then could hold the deliverer,
+    and with it every other recipient's messages, for as long as it likes."""
+
+    TOTAL = 3
+    _timer = None
+    _over = False
+
+    def connect(self):
+        self._timer = threading.Timer(self.TOTAL * self.timeout, self._cut)
+        self._timer.daemon = True
+        self._timer.start()
+        super().connect()
+        if self._over:  # it ran out before there was a socket to cut
+            raise TimeoutError("the endpoint took too long")
+
+    def _cut(self):
+        self._over = True
+        try:
+            # On the connection itself, not SSLSocket.shutdown(), which takes the TLS state away from
+            # under the thread that is reading. Only the reading side: that thread then sees a plain
+            # end and keeps what it has; with the sending side closed too, TLS can't say goodbye and
+            # a status that had arrived would be lost in an error.
+            socket.socket.shutdown(self.sock, socket.SHUT_RD)
+        except (OSError, TypeError):
+            pass  # closed meanwhile, or no socket yet
+
+    def getresponse(self):
+        try:
+            return super().getresponse()
+        finally:
+            self._timer.cancel()
+
+    def close(self):
+        if self._timer is not None:
+            self._timer.cancel()
+        super().close()
+
+
+class _HTTPConnection(_TotalLimit, http.client.HTTPConnection):
+    pass
+
+
+class _HTTPSConnection(_TotalLimit, http.client.HTTPSConnection):
+    pass
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._context)
+
+
+_POST_OPENER = urllib.request.build_opener(_NoRedirect, _HTTPHandler, _HTTPSHandler)
 
 
 def _post(url: str, data: bytes, headers: dict, timeout: float):
