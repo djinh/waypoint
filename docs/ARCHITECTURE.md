@@ -292,7 +292,9 @@ fails or gives unexpected output), the message is reported undeliverable after 2
 
 They send one POST: the summary as text, or the whole delivery as JSON. A 2xx answer means delivered. A
 4xx answer other than 408 and 429 means undeliverable. Anything else (a timeout, no connection, a 5xx)
-means retry. Failure reasons never quote the URL.
+means retry. One request takes at most 30 seconds in all (10 for each step), however slowly the
+endpoint answers, so it can't hold up the other recipients. (Only a name with several dead addresses
+takes longer: 10 seconds for each.) A status that arrived in time counts, even if the rest didn't. Failure reasons never quote the URL.
 
 ## The mail watcher
 
