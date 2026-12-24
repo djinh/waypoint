@@ -592,7 +592,8 @@ class Watcher:
     clock: object = _now
     state: State = field(default_factory=State)
     unsaved: bool = False  # the state in memory is newer than the file
-    asked: str | None = None  # the note of an item whose creation got no answer: it may exist
+    # An item whose creation got no answer, so it may exist: its note, the baseline it was to set, and when
+    asked: tuple[str, int, datetime] | None = None
 
     def save(self) -> None:
         self.unsaved = True
@@ -605,6 +606,7 @@ class Watcher:
     def _baseline(self, uidvalidity: int, uidnext: int, now: datetime) -> None:
         s = self.state
         s.mailbox, s.uidvalidity, s.uidnext, s.since = self.cfg.mailbox_key(), uidvalidity, uidnext, fmt(now)
+        self.asked = None  # its baseline counts in the old numbering
         self.save()
 
     # ------------------------------------------------------------------ one round
@@ -650,13 +652,18 @@ class Watcher:
             self.save()
             return
         found = self._find_open()
-        if found is not None and (self.asked is None or found.get("note") != self.asked):
+        if found is not None and (self.asked is None or found.get("note") != self.asked[0]):
             # another watcher's, or one from before a lost state file: it doesn't tell of this mail.
             # Follow it, but keep the baseline, so the mail gets its own item once this one is closed.
             s.open_item = found["id"]
             self.save()
             return
-        item = found["id"] if found is not None else self._create(count, parse_ts(s.since), now)
+        if found is not None:
+            # our own after all: it tells of the mail up to then, not of what came since
+            item, (_, new_base, now) = found["id"], self.asked
+        else:
+            self.asked = note_text(count, parse_ts(s.since), now), new_base, now
+            item = self._create(self.asked[0], count, now)
         self.asked = None
         s.open_item, s.uidnext, s.since, s.last_item_at = item, new_base, fmt(now), fmt(now)
         self.save()
@@ -682,10 +689,9 @@ class Watcher:
                 return it
         return None
 
-    def _create(self, count: int, since: datetime, now: datetime) -> str:
+    def _create(self, note: str, count: int, now: datetime) -> str:
         body = {"track": self.cfg.track, "title": self.cfg.title, "kind": "task", "owner": self.cfg.owner,
-                "note": note_text(count, since, now), "wake_at": fmt(now + self.cfg.wake)}
-        self.asked = body["note"]
+                "note": note, "wake_at": fmt(now + self.cfg.wake)}
         try:
             it = self.client.request("POST", "/v1/items", body)
         except ApiFailure:
