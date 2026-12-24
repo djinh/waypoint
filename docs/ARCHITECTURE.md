@@ -76,8 +76,9 @@ Every write runs in one transaction (`BEGIN IMMEDIATE`), and inside it, after th
 2. states: `next` when every condition is met, else `waiting` (`running`, `done`, `dropped`
    are left alone);
 3. `late`: past `due_at` and still open;
-4. `at_risk_from`: open items reached upstream through open item conditions that are late or
-   dropped.
+4. `at_risk_from`: for an open item, the late or dropped items it waits on, directly or through
+   others, by conditions not yet met. Found from each late or dropped item down to what it holds up:
+   those are few, and a walk up from every open item would grow with the square of the graph.
 
 It recomputes the whole graph each time. That keeps the rules in one place and the picture
 consistent; a group of agents has hundreds of open items, not millions. Each change is written
