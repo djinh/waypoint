@@ -1794,3 +1794,66 @@ def test_a_missing_session_is_not_matched_by_prefix(tmp_path):
         assert "[waypoint]" not in cap
     finally:
         subprocess.run(["tmux", "-S", sock, "kill-server"], timeout=10, capture_output=True)
+
+
+# ---------------------------------------------------------------- the prompt sign in grey 240 (2.1.357, a turn running)
+STATUS_TIMED = "· Percolating… \x1b[38;5;240m(5m 29s · ↓ 10.8k tokens)\x1b[39m"
+STATUS_HOOK = "✶ Cogitating… \x1b[38;5;240m(running PreToolUse hook · 3s · ↓ 242 tokens · thought for 1s)\x1b[39m"
+STATUS_BARE = "✶ Ebbing…"  # the start of a turn
+FOOTER = "  ⏵⏵ bypass permissions on \x1b[38;5;240m(shift+tab to cycle)\x1b[39m"
+FOOTER_BUSY = "  ⏵⏵ bypass permissions on \x1b[38;5;240m(shift+tab to cycle) · esc to interrupt\x1b[39m"
+
+
+def grey_prompt(typed: str = "", status: str = STATUS_TIMED, footer: str = FOOTER) -> str:
+    """A real capture of a busy Claude Code 2.1.357 pane (anonymised), whose prompt sign has the grey of a
+    suggestion, with `typed` behind it (typed text has no colour, as seen live) and the given status
+    line and footer (all seen live)."""
+    lines = (FIXTURES / "busy-grey-prompt-2.1.357.cap").read_text(encoding="utf-8").splitlines()
+    raw = "\n".join(status if "Percolating" in x else footer if "bypass" in x else x for x in lines) + "\n"
+    assert raw.count("\x1b[38;5;240m❯\u00a0\x1b[39m") == 1
+    return raw.replace("\x1b[38;5;240m❯\u00a0\x1b[39m", "\x1b[38;5;240m❯\u00a0\x1b[39m" + typed)
+
+
+def test_a_grey_prompt_sign_is_still_the_prompt():
+    assert input_is_empty(grey_prompt()) and pane_busy(grey_prompt())
+    assert box_text(grey_prompt("typed words")) == "typed words"
+    assert not input_is_empty(grey_prompt("typed words"))
+    assert input_is_empty(grey_prompt("\x1b[38;5;240mgo ahead\x1b[39m"))  # a suggestion behind it
+    assert box_text(grey_prompt("go\x1b[38;5;240m ahead\x1b[39m")) == "go"
+    assert box_text(pane("\x1b[38;5;240m❯ go ahead\x1b[39m")) == ""  # sign and suggestion in one run
+
+
+def test_a_pane_with_a_grey_prompt_sign_is_busy_not_unreadable():
+    fake = FakeTmux([grey_prompt()])
+    assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == BUSY and fake.sent() == []
+
+
+@pytest.mark.parametrize("status,footer", [(STATUS_TIMED, FOOTER), (STATUS_HOOK, FOOTER),
+                                           (STATUS_BARE, FOOTER_BUSY), ("", FOOTER_BUSY)])
+def test_a_running_turn_is_seen_by_its_status_line_or_its_footer(status, footer):
+    assert pane_busy(grey_prompt(status=status, footer=footer))
+    fake = FakeTmux([grey_prompt(status=status, footer=footer)])
+    assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == BUSY and fake.sent() == []
+
+
+@pytest.mark.parametrize("status", ["", "✻ Worked for 14s", "● press esc to interrupt", "* Loading the page…"])
+def test_an_idle_pane_isnt_busy_for_what_its_output_says(status):
+    assert not pane_busy(grey_prompt(status=status))
+
+
+@pytest.mark.parametrize("status,footer", [(STATUS_TIMED, FOOTER), (STATUS_HOOK, FOOTER), (STATUS_BARE, FOOTER_BUSY)])
+def test_a_line_that_starts_a_turn_with_a_grey_prompt_sign_is_delivered(status, footer):
+    """The session took the line at once, but neither its box nor the start of the turn was recognised,
+    so the line was reported "typed, but not confirmed"."""
+    idle = status_pane(IDLE_STATUS[0])
+    fake = FakeTmux([idle, idle, grey_prompt(status=status, footer=footer)])
+    assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == DELIVERED
+    assert [a[-1] for a in fake.sent()] == [TYPED_LINE, "Enter"]
+
+
+def test_a_line_still_in_a_box_with_a_grey_prompt_sign_is_not_taken():
+    idle = status_pane(IDLE_STATUS[0])
+    fake = FakeTmux([idle, idle, grey_prompt(TYPED_LINE)])
+    assert TmuxAdapter("main", run=fake).deliver(DELIVERY) == PENDING
+    fake = FakeTmux([idle, idle, grey_prompt(TYPED_LINE + " and more")])
+    assert TmuxAdapter("main", run=fake).deliver(DELIVERY).reason == "typed, but not submitted"
