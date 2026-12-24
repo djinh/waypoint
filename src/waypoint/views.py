@@ -1,4 +1,7 @@
-"""The read models for pages (docs/API.md, Views), built from serialized items."""
+"""The read models for pages (docs/API.md, Views), built from serialized items.
+
+They load only the items they show: finished items stay in the database for good, so a view that
+read them all would take longer every day, with every other request waiting."""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ from datetime import datetime, timedelta
 from . import recur
 from .errors import ApiError
 from .recurrences import Recurrences
-from .store import OPEN, Store, item_num
+from .store import OPEN, Store, item_id, item_num
 from .timeutil import fmt, parse_ts
 
 
@@ -16,8 +19,12 @@ def _deps(it: dict) -> list[str]:
     return [c["item"] for c in it["waits_on"] if "item" in c]
 
 
-def _order(items: dict[str, dict], ids: set[str], track_order: dict[str, tuple]) -> list[str]:
-    """Track order, then dependency order (depth in the graph), then id."""
+def _order(items: dict[str, dict], ids: set[str], track_order: dict[str, tuple],
+           deps: dict[str, list[str]] | None = None) -> list[str]:
+    """Track order, then dependency order (depth in the graph), then id. DEPS: what each item waits
+    on, for the whole graph (default: as ITEMS have it, when they are the whole graph)."""
+    if deps is None:
+        deps = {i: [d for d in _deps(it) if d in items] for i, it in items.items()}
     memo: dict[str, int] = {}
 
     def depth(start: str) -> int:
@@ -30,7 +37,7 @@ def _order(items: dict[str, dict], ids: set[str], track_order: dict[str, tuple])
         stack, path = [(start, False)], set()
         while stack:
             iid, finish = stack.pop()
-            ups = [d for d in _deps(items[iid]) if d in items]
+            ups = deps.get(iid, [])
             if finish:
                 memo[iid] = 1 + max((memo.get(u, 0) for u in ups), default=-1)
                 path.discard(iid)
@@ -68,8 +75,23 @@ def _owners(store: Store, items: list[dict], tracks: list[dict], more=()) -> dic
     return store.owners(names)
 
 
-def _all_items(store: Store) -> dict[str, dict]:
-    return {it["id"]: it for it in store.items()}
+def _load(store: Store, items: dict[str, dict], ids) -> None:
+    """Add the items of IDS that ITEMS doesn't have yet."""
+    nums = [item_num(i) for i in ids if i not in items]
+    for at in range(0, len(nums), 500):  # SQLite limits the parameters of one statement
+        part = nums[at:at + 500]
+        items.update((it["id"], it) for it in store.items(f"num IN ({','.join('?' * len(part))})", tuple(part)))
+
+
+def _graph(c) -> dict[str, list[str]]:
+    """What each item waits on, for every item: an item's depth counts finished and hidden ones too."""
+    deps: dict[str, list[str]] = {}
+    for r in c.execute("SELECT item, dep FROM conditions WHERE dep IS NOT NULL ORDER BY item, pos"):
+        deps.setdefault(item_id(r["item"]), []).append(item_id(r["dep"]))
+    return deps
+
+
+_IS_OPEN = f"state IN ({','.join(repr(s) for s in OPEN)})"  # our own constants, no input
 
 
 def _upcoming(store: Store, now: datetime, frm: datetime, to: datetime, shown: set[str]) -> list[dict]:
@@ -102,17 +124,20 @@ def timeline(store: Store, frm: datetime | None = None, to: datetime | None = No
     frm, to = start, end
     tracks = store.tracks(archived=track_ids is not None, ids=None if track_ids is None else set(track_ids))
     shown = {t["id"] for t in tracks}
-    items = _all_items(store)
-    frm_s = fmt(frm)
-    ids = {
-        i for i, it in items.items()
-        if it["track"] in shown and (it["state"] in OPEN or (it["done_at"] and it["done_at"] >= frm_s))
-    }
-    for i in list(ids):
-        ids.update(_deps(items[i]))
-    _add_risk_sources(items, ids)
+    items: dict[str, dict] = {}
+    with store.read() as c:  # one look: no write comes between these reads
+        ids = {item_id(r["num"]) for r in c.execute(
+            f"SELECT num, track FROM items WHERE {_IS_OPEN} OR done_at >= ?", (fmt(frm),))  # nosec B608
+            if r["track"] in shown}
+        _load(store, items, ids)
+        for i in list(ids):
+            ids.update(_deps(items[i]))
+        _load(store, items, ids)
+        _add_risk_sources(items, ids)
+        _load(store, items, ids)
+        deps = _graph(c)
     track_order = {t["id"]: (t["order"], t["id"]) for t in store.tracks(archived=True)}
-    order = _order(items, ids, track_order)
+    order = _order(items, ids, track_order, deps)
     out_items = [items[i] for i in order]
     # tracks of items pulled in from other tracks (blockers) are listed too
     upcoming = _upcoming(store, now, frm, to, shown)
@@ -156,7 +181,10 @@ def _chain(items: dict[str, dict], start: str, downstream: bool) -> list[dict]:
 
 def for_human(store: Store, human: str) -> dict:
     now = store.now()
-    items = _all_items(store)
+    with store.read() as c:  # one look: no write comes between these reads
+        items = {it["id"]: it for it in store.items(_IS_OPEN)}  # the chains go through open items only
+        _load(store, items, {s["item"] for it in items.values() for s in it["at_risk_from"]})
+        deps = _graph(c)
     entries = []
     for it in items.values():
         if it["owner"] != human or it["state"] not in OPEN:
@@ -177,7 +205,7 @@ def for_human(store: Store, human: str) -> dict:
     _add_risk_sources(items, ids)
     all_tracks = store.tracks(archived=True)
     track_order = {t["id"]: (t["order"], t["id"]) for t in all_tracks}
-    order = _order(items, ids, track_order)
+    order = _order(items, ids, track_order, deps)
     out_items = [items[i] for i in order]
     tracks = [t for t in all_tracks if t["id"] in {it["track"] for it in out_items}]
     recurrences = Recurrences.of(store).list(owner=human)

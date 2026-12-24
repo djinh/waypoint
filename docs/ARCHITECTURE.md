@@ -14,7 +14,7 @@ in [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml).
 | `store.py` | Clients, tracks and items in SQLite; validation beyond the schema; permissions; conditions and loop refusal; derivation of states and flags; history. |
 | `monitor.py` | `/v1/status` (what needs attention), `/metrics` (Prometheus counts), and `waypointd backup` (a consistent database copy and a JSON export, and removing those older than `backup.keep_days`). |
 | `events.py` | `/v1/events`: the broadcaster that turns committed changes into server-sent events. |
-| `views.py` | The two read models, built from serialized items. |
+| `views.py` | The two read models, built from serialized items; they load only the items they show. |
 | `scheduler.py` | The scheduler: a pass every 15 seconds re-derives what time changes, sends wake-ups, climbs overdue ladders and catches up after an outage. |
 | `deliveries.py` | Handing messages to deliverers: the queue per deliverer, leases, the long-poll and its thread-safe signal, acknowledgements, withdrawal of stale messages, silent deliverers. |
 | `client.py` | A small client for the API (standard library only), shared by the deliverer, the mail watcher, the MCP server and `wp`. The token comes from a file and goes only into the Authorization header. |

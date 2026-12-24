@@ -103,3 +103,48 @@ def test_for_view_matches_example(replayed):
     assert got["tracks"] == want["tracks"]
     compare_items(got["items"], want["items"])
     assert got["edges"] == want["edges"]
+
+
+def test_views_load_only_the_items_they_show(store, mk, who, tracks, monkeypatch):
+    """Finished items stay for good, so what a view costs must not depend on them."""
+    me = who("agent-a")
+
+    def done(title, **kw):
+        it = mk("agent-a", title, **kw)
+        return store.patch_item(me, it["id"], {"state": "done"})["id"]
+
+    first = done("Long ago")
+    second = done("Long ago too", waits_on=[{"item": first}])
+    others = [done(f"History {n}") for n in range(20)]
+    dropped = mk("agent-a", "Given up")["id"]
+    held = mk("agent-a", "Held", waits_on=[{"item": dropped}])["id"]
+    store.patch_item(me, dropped, {"state": "dropped", "note": "not needed"})
+    store.clock.advance(days=60)
+    asks = mk("alice", "Decide", waits_on=[{"item": held}])["id"]
+    after = mk("agent-a", "After the old ones", waits_on=[{"item": second}])["id"]
+    plain = mk("agent-a", "On its own")["id"]
+    loaded = []
+    real = store._serialize
+    monkeypatch.setattr(store, "_serialize", lambda c, r: loaded.append(f"W-{r['num']}") or real(c, r))
+
+    got = views.timeline(store)
+    # with the blockers of what is shown, however old: finished, dropped, and one further up that is a risk
+    shown = {second, dropped, held, asks, after, plain}
+    assert {i["id"] for i in got["items"]} == shown
+    assert sorted(loaded) == sorted(shown)  # each once, and none of the rest
+    # the order counts the hidden item too: `second` has waited on `first`, so it comes after `plain`
+    order = [i["id"] for i in got["items"]]
+    assert order.index(plain) < order.index(second) < order.index(after)
+    assert next(i for i in got["items"] if i["id"] == asks)["at_risk_from"][0]["item"] == dropped
+
+    loaded.clear()
+    got = views.for_human(store, "alice")
+    assert {i["id"] for i in got["items"]} == {asks, held, dropped}
+    assert sorted(loaded) == sorted({held, asks, after, plain, dropped})  # the open ones and the risk
+    assert not set(others) & set(loaded)
+
+
+def test_a_view_of_many_items(store, mk, tracks):
+    """More than one statement's worth of parameters."""
+    ids = [mk("agent-a", f"Item {n}")["id"] for n in range(1100)]
+    assert [i["id"] for i in views.timeline(store)["items"]] == ids
