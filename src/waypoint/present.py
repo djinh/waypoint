@@ -14,7 +14,7 @@ class InputError(ValueError):
 _ITEM = re.compile(r"W-[1-9][0-9]*\Z")
 _RECURRENCE = re.compile(r"R-[1-9][0-9]*\Z")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
-_DAY_AND_ZONE = re.compile(r"^(\d{4}-?\d{2}-?\d{2})(Z|[+-]\d{2}(?::?\d{2})?)$")
+_DAY_AND_ZONE = re.compile(r"^(\d{4}-?\d{2}-?\d{2})T?(Z|[+-]\d{2}(?::?\d{2})?)$")
 
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
@@ -68,11 +68,11 @@ def _not_a_time(value: str) -> InputError:
 def to_ts(value: str) -> str:
     """A time as the API wants it. Without a zone it is read in this machine's local zone."""
     v = value.strip().upper().replace(" ", "T", 1)
+    # fromisoformat takes any character between day and time: a zone right after the day would be read
+    # as the time ("2026-03-10+05:30" as 05:30)
+    if m := _DAY_AND_ZONE.match(v):
+        raise InputError(f"{value.strip()!r} is a day with a zone; give a time too, e.g. {m[1]}T09:00{m[2]}")
     if "T" not in v and not _is_day(v):
-        # fromisoformat takes any character between day and time: a zone right after the day would be
-        # read as the time ("2026-03-10+05:30" as 05:30)
-        if m := _DAY_AND_ZONE.match(v):
-            raise InputError(f"{value.strip()!r} is a day with a zone; give a time too, e.g. {m[1]}T09:00{m[2]}")
         raise _not_a_time(value)
     if re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$", v):
         v += ":00"

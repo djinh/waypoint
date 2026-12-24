@@ -207,14 +207,16 @@ def test_a_day_as_the_end_of_a_window_or_a_run_means_its_end():
 
 
 @pytest.mark.parametrize("value", ["2026-03-12Z", "2026-03-12z", "2026-03-12+05:30", "2026-03-12-05:00",
-                                   "2026-03-12+01", "20260312Z", " 2026-03-12+0100 "])
+                                   "2026-03-12+01", "20260312Z", " 2026-03-12+0100 ", "2026-03-12 +01:00",
+                                   "2026-03-12T+01:00", "2026-03-12 Z", "2026-03-12TZ", "2026-03-12T-0500"])
 def test_a_day_with_a_zone_is_refused_not_misread(value):
     for read in (to_ts, to_end, to_wake, to_condition, lambda v: to_when(v, None), lambda v: to_when("2026-03-11T09:00", v)):
         with pytest.raises(InputError, match="is a day with a zone; give a time too, e.g. 2026-?03-?12T09:00[Z+-]"):
             read(value)
 
 
-@pytest.mark.parametrize("value", ["2026-03-12x09:00", "2026-03-12_09:00", "2026-W11-4Z", "2026-03-12-", "2026-03", "Z", ""])
+@pytest.mark.parametrize("value", ["2026-03-12x09:00", "2026-03-12_09:00", "2026-W11-4Z", "2026-03-12-", "2026-03", "Z", "",
+                                   "2026-03-12T", "2026-03-12  +01:00"])
 def test_only_a_t_or_a_space_goes_between_day_and_time(value):
     with pytest.raises(InputError, match="not a time"):
         to_ts(value)
