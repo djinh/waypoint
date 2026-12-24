@@ -293,7 +293,9 @@ fails or gives unexpected output), the message is reported undeliverable after 2
 
 They send one POST: the summary as text, or the whole delivery as JSON. A 2xx answer means delivered. A
 4xx answer other than 408 and 429 means undeliverable. Anything else (a timeout, no connection, a 5xx)
-means retry. Failure reasons never quote the URL.
+means retry. One request takes at most 30 seconds in all (10 for each step), however slowly the
+endpoint answers, so it can't hold up the other recipients. (Only a name with several dead addresses
+takes longer: 10 seconds for each.) A status that arrived in time counts, even if the rest didn't. Failure reasons never quote the URL.
 
 ## The mail watcher
 
@@ -314,10 +316,12 @@ Waypoint. Every call has a 30-second timeout. A failure drops the connection; a 
 fails is replaced once at once (the server closed it meanwhile), otherwise the watcher waits 30
 seconds, doubling to 15 minutes, and never less than `poll`. Error messages name the step and the
 kind of failure (`login: error`, `connect: SSLCertVerificationError`), never the server's words, and
-the password is never logged. The password comes once at start from `password_command` (an argv list
+the password is never logged. The password comes at start from `password_command` (an argv list
 from the config, run without a shell, stdin closed, error output discarded, 30-second timeout, first
-line of its output; a command that prints more than 64 KiB is stopped; a failure is exit status 1,
-so systemd tries again) or from `password_file`. An answer out of bounds (a UID that is not a number
+line of its output; a command that prints more than 64 KiB is stopped; a failure at start is exit
+status 1, so systemd tries again) or from `password_file`. After a refused login it is got again the
+same way before the next try, so a changed password needs no restart and the old one isn't sent on
+and on; while it can't be got, there is no login. An answer out of bounds (a UID that is not a number
 from 1 to 2^32-1, of at most 10 digits) counts as such a failure; nothing from it is kept. No
 exception leaves the loop: a state file that can't be written is logged ("state file: cannot write
 (PermissionError)"), kept in memory, written again at the start of every round and retried with the
@@ -333,13 +337,16 @@ for) and when it was taken, the open item's id, and when the last item was creat
    this round, however much mail comes. Done, dropped or gone: forget it.
 3. `UIDNEXT` above the baseline and the last item at least `min_gap` ago: count. None left (moved or
    deleted meanwhile): move the baseline, no item. Otherwise look for an open item of the owner on
-   the track with the same title and adopt it; only if there is none, create one (`kind` task, the
+   the track with the same title and follow it; only if there is none, create one (`kind` task, the
    configured title, the note "3 new since 11:40 UTC", `wake_at` now plus `wake`). The baseline moves
-   to the new `UIDNEXT`.
+   to the new `UIDNEXT`, unless the item found isn't the one this mail asked for.
 
 Mail that comes while an item is open stays above the baseline, so when the item is closed, a new one
-follows (after `min_gap`). The adoption in step 3 makes creation safe to repeat: an item created
-whose answer was lost, or one left from before a lost state file, is found instead of doubled. The
+follows (after `min_gap`). The look in step 3 makes creation safe to repeat: an item whose creation got
+no answer is found by its title and note instead of doubled. Any other open item with the title
+(another watcher's, or one left from before a lost state file) is followed too, so the owner has one at
+a time, but it says nothing of this mail: the baseline stays, and the mail gets its own item after
+that one is closed. The
 watcher created the item for another owner, so the API would let it change it while open; it never
 does.
 
