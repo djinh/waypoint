@@ -205,20 +205,27 @@ class Deliveries:
                             (caller.name,)).fetchone()
         return parse_ts(row[0]) if row and row[0] else None
 
-    async def long_poll(self, caller: Client, wait: float, limit: int, run, is_disconnected=None) -> list[dict]:
+    async def long_poll(self, caller: Client, wait: float, limit: int, run, is_disconnected=None,
+                        still_allowed=None) -> list[dict]:
         """Answer at once if anything is ready; else hold up to `wait` seconds for a signal or the
         end of a lease. `run` runs a blocking call off the event loop. Once stopped, waiting polls
         answer at once with no deliveries and new polls do not wait. `is_disconnected` (an async
         callable) is checked before every fetch and every GONE_CHECK seconds of waiting, so a client
-        that went away takes no lease on messages it will never see."""
+        that went away takes no lease on messages it will never see. `still_allowed` (an async
+        callable) is checked before every fetch but the first: a deliverer that was retired or got a
+        new token while it waited is handed nothing more."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait
+        waited = False
         while True:
             entry = self.signal.register()
             try:
                 if is_disconnected is not None and await is_disconnected():
                     return []
+                if waited and still_allowed is not None and not await still_allowed():
+                    return []
                 got = await run(self.fetch, caller, limit)
+                waited = True
                 remaining = deadline - loop.time()
                 if got or remaining <= 0 or self.signal.stopped:
                     return got
