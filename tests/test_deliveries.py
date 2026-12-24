@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import threading
 import time
 
@@ -357,6 +358,58 @@ def test_a_closed_connection_takes_no_message(server, store, dl, sched, routed, 
     sched.run_pass()
     status, out, _ = server("GET", "/v1/deliveries?wait=0", routed["host-1"])
     assert status == 200 and [d["attempt"] for d in out["deliveries"]] == [1]
+
+
+@pytest.mark.parametrize("change", ["rotated", "retired", "nothing"])
+def test_an_open_poll_checks_its_token_again(server, store, dl, sched, routed, mk, who, change):
+    answers = []
+    t = threading.Thread(target=lambda: answers.append(server("GET", "/v1/deliveries?wait=20", routed["host-1"])))
+    t.start()
+    deadline = time.monotonic() + 10
+    while not dl.signal._waiters and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert dl.signal._waiters
+    token = routed["host-1"]
+    if change == "rotated":
+        token = store.rotate_token("host-1")
+    elif change == "retired":
+        for name in ("agent-a", "agent-b", "alice", "coordinator"):
+            store.route(name, "host-2")
+        store.change_client(who("alice"), "host-1", {"retired": True})
+        token = routed["host-2"]
+    wake(mk)
+    sched.run_pass()
+    t.join(10)
+    assert not t.is_alive()  # answered when the message came, not at the end of the wait
+    [(status, out, _)] = answers
+    assert status == 200 and [d["attempt"] for d in out["deliveries"]] == ([1] if change == "nothing" else [])
+    if change != "nothing":
+        assert server("GET", "/v1/deliveries?wait=0", routed["host-1"])[0] == 401
+        status, out, _ = server("GET", "/v1/deliveries?wait=0", token)
+        assert status == 200 and [d["attempt"] for d in out["deliveries"]] == [1]  # nobody had it before
+
+
+def test_a_busy_database_does_not_end_an_open_poll(server, store, dl, sched, routed, mk, monkeypatch):
+    real, calls = store.authenticate, []
+
+    def authenticate(token):
+        calls.append(1)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real(token)
+
+    monkeypatch.setattr(store, "authenticate", authenticate)
+    answers = []
+    t = threading.Thread(target=lambda: answers.append(server("GET", "/v1/deliveries?wait=20", routed["host-1"])))
+    t.start()
+    deadline = time.monotonic() + 10
+    while not dl.signal._waiters and time.monotonic() < deadline:
+        time.sleep(0.01)
+    wake(mk)
+    sched.run_pass()
+    t.join(10)
+    [(status, out, _)] = answers
+    assert len(calls) == 2 and status == 200 and len(out["deliveries"]) == 1
 
 
 @pytest.mark.parametrize("path, name", [("/v1/deliveries?wait=0", "host-1"), ("/v1/events", "pages")])

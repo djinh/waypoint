@@ -76,8 +76,9 @@ Every write runs in one transaction (`BEGIN IMMEDIATE`), and inside it, after th
 2. states: `next` when every condition is met, else `waiting` (`running`, `done`, `dropped`
    are left alone);
 3. `late`: past `due_at` and still open;
-4. `at_risk_from`: open items reached upstream through open item conditions that are late or
-   dropped.
+4. `at_risk_from`: for an open item, the late or dropped items it waits on, directly or through
+   others, by conditions not yet met. Found from each late or dropped item down to what it holds up:
+   those are few, and a walk up from every open item would grow with the square of the graph.
 
 It recomputes the whole graph each time. That keeps the rules in one place and the picture
 consistent; a group of agents has hundreds of open items, not millions. Each change is written
@@ -142,7 +143,8 @@ the signal until the wait is over or the earliest lease runs out. `Outbox.add()`
 for every new message, from whatever thread wrote it (`call_soon_threadsafe`), so a long-poll
 answers within moments of a message falling due and holds no thread while it waits. Nothing is
 handed out until the answer is being built, so a client that disconnects loses nothing: its
-messages come again when their leases run out.
+messages come again when their leases run out. A poll that has waited checks its token again before
+it looks, so a deliverer that was retired or got a new token meanwhile is handed nothing.
 
 Withdrawal is hooked to the store: `Store.change_listeners` (the owner changed an item, someone
 closed it, or it got a new due time) and the transitions (an item went back to `waiting`). A

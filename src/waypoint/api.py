@@ -250,13 +250,30 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
             raise ApiError("not_found", "no such human")
         return JSONResponse(await call(views.for_human, store, human))
 
+    def _still_allowed(request: Request, caller):
+        """An async check, for requests that stay open, that the same token still names the same live
+        client (not retired, not rotated)."""
+        token = request.headers.get("authorization", "").partition(" ")[2].strip()
+
+        async def check() -> bool:
+            try:
+                now = await call(store.authenticate, token)
+            except sqlite3.OperationalError as exc:
+                if db_busy(exc):  # no answer: go on, and ask again next time
+                    return True
+                raise
+            return now is not None and (now.name, now.role) == (caller.name, caller.role)
+
+        return check
+
     async def get_deliveries(request: Request):
         caller = caller_of(request)
         _need(caller, ("deliverer",))
         q = _query(request, {"wait", "limit"})
         wait = _int(q, "wait", 60, 0, 60)
         limit = _int(q, "limit", 50, 1, 100)
-        got = await deliveries.long_poll(caller, wait, limit, call, request.is_disconnected)
+        got = await deliveries.long_poll(caller, wait, limit, call, request.is_disconnected,
+                                         _still_allowed(request, caller))
         return JSONResponse({"deliveries": got, "lease_seconds": store.settings.lease_seconds})
 
     async def list_recurrences(request: Request):
@@ -352,23 +369,10 @@ def create_app(store: Store, scheduler=None) -> "ErrorGuard":
             raise ApiError("unavailable", f"this client has {MAX_STREAMS_PER_CLIENT} event streams open already")
         last = request.headers.get("last-event-id")
         last_id = last[:64] if last else None
-        token = request.headers.get("authorization", "").partition(" ")[2].strip()
         # subscribe now, not when the body starts, so streams opened together all count at once
         subscription = broadcaster.subscribe(last_id, caller.name)
-
-        async def still_allowed() -> bool:
-            # the same token still names the same live client (not retired, not rotated); a busy
-            # database is no answer, so the stream goes on and asks again at the next heartbeat
-            try:
-                now = await call(store.authenticate, token)
-            except sqlite3.OperationalError as exc:
-                if db_busy(exc):
-                    return True
-                raise
-            return now is not None and (now.name, now.role) == (caller.name, caller.role)
-
-        return _EventStream(broadcaster.stream(last_id, request.is_disconnected, still_allowed, caller.name,
-                                               subscription),
+        return _EventStream(broadcaster.stream(last_id, request.is_disconnected, _still_allowed(request, caller),
+                                               caller.name, subscription),
                             on_close=lambda: broadcaster.unsubscribe(subscription[0]),
                             media_type="text/event-stream",
                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
