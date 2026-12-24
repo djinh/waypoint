@@ -23,8 +23,8 @@ $ wp track put release --title "Release 2.4" --lead builder
 release: Release 2.4
 ```
 
-As `builder`: an item with a due time (a time without a zone is read in the local zone), then a
-question for `alice` that the item waits on:
+As `builder`: an item with a due time (a time without a zone is read in the local zone; a day alone
+means its end), then a question for `alice` that the item waits on:
 
 ```console
 $ wp add "Production release of 2.4" --track release --label "production release" --due "2026-11-21 17:00"

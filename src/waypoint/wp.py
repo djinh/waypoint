@@ -30,7 +30,8 @@ import sys
 from . import __version__
 from .client import ApiFailure, Unavailable, WaypointClient, read_token
 from .present import (InputError, answer_line, client_name, flat, item_id, line, local, message_line,
-                      recurrence_id, recurrence_line, to_condition, to_schedule, to_ts, to_when)
+                      recurrence_id, recurrence_line, to_condition, to_end, to_schedule, to_ts, to_wake,
+                      to_when)
 from .schema import limits
 from .server import INCOMPLETE, TokenFileIncomplete, issue_token
 
@@ -70,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
         sp.add_argument("--owner")
         sp.add_argument("--label", help=f"short form, at most {L['label']} characters; '' clears")
         sp.add_argument("--note", help=f"one line of status, at most {L['note']} characters; '' clears")
-        sp.add_argument("--due", help="a time; local if no zone; '' clears")
+        sp.add_argument("--due", help="a time (local if no zone) or a day, meaning its end; '' clears")
         sp.add_argument("--wake", help="a time; local if no zone; '' clears")
         sp.add_argument("--when", help="a day (2026-03-12) or a time; '' clears")
         sp.add_argument("--until")
@@ -117,7 +118,7 @@ def parser() -> argparse.ArgumentParser:
     ask.add_argument("--recommend", help=f"at most {L['recommendation']} characters")
     ask.add_argument("--for", dest="for_item")
     ask.add_argument("--track")
-    ask.add_argument("--due")
+    ask.add_argument("--due", help="a time (local if no zone) or a day, meaning its end")
     ask.add_argument("--link", action="append", default=[], help="repeatable: http(s) URL")
     ask_where = ask.add_mutually_exclusive_group()
     ask_where.add_argument("--answer-issue", metavar="URL",
@@ -224,12 +225,12 @@ def item_body(args, create: bool) -> dict:
         val = getattr(args, key)
         if val is not None:
             body[key] = val or None
-    for key, field in (("due", "due_at"), ("wake", "wake_at")):
+    for key, field, conv in (("due", "due_at", to_end), ("wake", "wake_at", to_wake)):
         val = getattr(args, key)
         if val is not None:
-            body[field] = to_ts(val) if val else None
+            body[field] = conv(val) if val else None
     if args.running_until:
-        body["running_until"] = to_ts(args.running_until)
+        body["running_until"] = to_end(args.running_until)
         if create:
             body["state"] = "running"
     if args.until and not args.when:
@@ -332,7 +333,7 @@ def run(args, out, err=None) -> int:
             if args.track:
                 body["track"] = args.track
             if args.due:
-                body["due_at"] = to_ts(args.due)
+                body["due_at"] = to_end(args.due)
             got = api("POST", f"/v1/items/{item_id(args.for_item)}/ask", body)
             show(got, line(got["asked"]) + f"\n{got['item']['id']} waits on it.")
         else:
@@ -341,7 +342,7 @@ def run(args, out, err=None) -> int:
             body = {"owner": args.human, "track": args.track, "title": args.title, "kind": "decision", "question": q,
                     **extra}
             if args.due:
-                body["due_at"] = to_ts(args.due)
+                body["due_at"] = to_end(args.due)
             asked = api("POST", "/v1/items", body)
             show(asked, line(asked))
     elif args.cmd == "recur":
