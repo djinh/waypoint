@@ -180,6 +180,25 @@ def test_a_day_as_due_means_its_end(run, server, tokens, tracks, store):
     assert store.get_item("W-1")["due_at"] == local_ts("2026-03-12T00:00:00")
 
 
+def test_a_day_as_due_and_until_everywhere(run, server, tokens, tracks, store):
+    """The other places that take a due time or an end: a question to a person, and a running item."""
+    end = local_ts("2026-03-12T23:59:59")
+    mcp = build(WaypointClient(server.base, tokens["agent-a"], timeout=10), "agent-a")
+    for n in range(4):
+        assert run("agent-a", "add", f"Work {n}", "--track", "release")[0] == 0
+    assert run("agent-a", "ask", "alice", "Q", "Which?", "--for", "W-1", "--due", "2026-03-12")[0] == 0
+    assert run("agent-a", "ask", "alice", "Q", "Which?", "--track", "release", "--due", "2026-03-12")[0] == 0
+    assert not call(mcp, "wp_ask", human="alice", title="Q", question="Which?", for_item="W-2", due="2026-03-12")[0]
+    assert not call(mcp, "wp_ask", human="alice", title="Q", question="Which?", track="release", due="2026-03-12")[0]
+    asked = [i for i in store.items() if i["owner"] == "alice"]
+    assert [i["due_at"] for i in asked] == [end] * 4
+    assert run("agent-a", "add", "Runs", "--track", "release", "--running-until", "2026-03-12")[0] == 0
+    assert run("agent-a", "update", "W-3", "--state", "running", "--running-until", "2026-03-12")[0] == 0
+    assert not call(mcp, "wp_add", title="Runs too", track="release", running_until="2026-03-12")[0]
+    assert not call(mcp, "wp_update", id="W-4", state="running", running_until="2026-03-12")[0]
+    assert [i["running_until"] for i in store.items() if i["state"] == "running"] == [end] * 4
+
+
 def test_a_day_as_the_end_of_a_window_or_a_run_means_its_end():
     assert to_when("2026-03-12T14:00", "2026-03-13")["end"] == local_ts("2026-03-13T23:59:59")
     assert to_when("2026-03-12", "2026-03-13") == {"start": "2026-03-12", "end": "2026-03-13", "precision": "day"}
@@ -194,3 +213,7 @@ def test_a_day_as_wake_is_refused(run, server, tokens, tracks, store):
     failed, text = call(mcp, "wp_add", title="Look", track="release", wake="2026-03-12")
     assert failed and "is a day; give a time too" in text
     assert store.items() == []
+    assert run("agent-a", "add", "Look", "--track", "release")[0] == 0
+    assert run("agent-a", "update", "W-1", "--wake", "2026-03-12")[0] == 2
+    assert call(mcp, "wp_update", id="W-1", wake="2026-03-12")[0]
+    assert store.get_item("W-1")["wake_at"] is None

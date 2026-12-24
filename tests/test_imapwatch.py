@@ -409,7 +409,8 @@ def test_mail_that_is_gone_again_gives_no_item(setup, srv, store, who):
     assert open_items(store, who) == [] and w.state.uidnext == 6
 
 
-def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who, tokens, server):
+@pytest.mark.parametrize("late", [0, 2])
+def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who, tokens, server, late):
     make, clock = setup
 
     class LoseFirstPost:
@@ -429,14 +430,18 @@ def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who
     with pytest.raises(Unavailable):
         w.round()
     assert w.state.open_item is None
+    lost_at, base = clock(), srv.next_uid
+    clock.advance(minutes=1)
+    srv.deliver(late)  # between the lost answer and the next round: the item doesn't tell of it
     w.round()
     [it] = open_items(store, who)
-    assert w.state.open_item == it["id"]
-    # it was this mail's own item: closing it leaves nothing to tell
+    assert w.state.open_item == it["id"] and it["note"].startswith("1 new since")
+    assert w.state.uidnext == base and w.state.since == w.state.last_item_at == fmt(lost_at)
     close(store, who, it["id"])
     clock.advance(hours=1)
     w.round()
-    assert open_items(store, who) == [] and w.state.uidnext == srv.next_uid
+    assert [i["note"] for i in open_items(store, who)] == ([f"{late} new since 09:30 UTC"] if late else [])
+    assert w.state.uidnext == srv.next_uid
 
 
 def test_a_lost_state_file_adopts_the_open_item(setup, srv, store, who, tmp_path):

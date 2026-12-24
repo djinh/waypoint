@@ -294,7 +294,8 @@ They send one POST: the summary as text, or the whole delivery as JSON. A 2xx an
 4xx answer other than 408 and 429 means undeliverable. Anything else (a timeout, no connection, a 5xx)
 means retry. One request takes at most 30 seconds in all (10 for each step), however slowly the
 endpoint answers, so it can't hold up the other recipients. (Only a name with several dead addresses
-takes longer: 10 seconds for each.) A status that arrived in time counts, even if the rest didn't. Failure reasons never quote the URL.
+takes longer: 10 seconds for each.) A status that arrived in time counts, even if the rest didn't.
+Failure reasons never quote the URL.
 
 ## The mail watcher
 
@@ -342,7 +343,8 @@ for) and when it was taken, the open item's id, and when the last item was creat
 
 Mail that comes while an item is open stays above the baseline, so when the item is closed, a new one
 follows (after `min_gap`). The look in step 3 makes creation safe to repeat: an item whose creation got
-no answer is found by its title and note instead of doubled. Any other open item with the title
+no answer is found by its title and note instead of doubled, and the baseline is the one from when it was
+asked for, so mail that came since is still told. Any other open item with the title
 (another watcher's, or one left from before a lost state file) is followed too, so the owner has one at
 a time, but it says nothing of this mail: the baseline stays, and the mail gets its own item after
 that one is closed. The
