@@ -484,9 +484,13 @@ def test_a_dripping_tls_endpoint_is_cut_off(drip, tmp_path, monkeypatch):
     assert WebhookAdapter(url.format(drip(b"HTTP/1.1 200 OK\r\n\r\n", ctx).port), timeout=2).deliver(DELIVERY) == RETRY
     monkeypatch.setattr(adapters, "_POST_OPENER", trusting)
     assert WebhookAdapter(url.format(drip(b"HTTP/1.1 200 OK\r\n\r\n", ctx).port)).deliver(DELIVERY) == DELIVERED
-    t0 = time.monotonic()
-    assert WebhookAdapter(url.format(drip(b"", ctx).port), timeout=0.5).deliver(DELIVERY) == RETRY
-    assert 1.4 < time.monotonic() - t0 < 5
+    for first, result in ((b"", RETRY), (b"HTTP/1.1 503 Busy\r\nX-Slow: ", RETRY),
+                          (b"HTTP/1.1 200 OK\r\nX-Slow: ", DELIVERED)):  # delivered once, not sent again
+        t0 = time.monotonic()
+        assert WebhookAdapter(url.format(drip(first, ctx).port), timeout=0.5).deliver(DELIVERY) == result
+        assert 1.4 < time.monotonic() - t0 < 5
+    got = WebhookAdapter(url.format(drip(b"HTTP/1.1 404 No\r\nX-Slow: ", ctx).port), timeout=0.5).deliver(DELIVERY)
+    assert isinstance(got, Undeliverable)
 
 
 def test_no_timer_is_left_after_a_post(target):

@@ -695,9 +695,11 @@ class _TotalLimit:
     def _cut(self):
         self._over = True
         try:
-            # on the connection itself, not SSLSocket.shutdown(), which takes the TLS state away
-            # from under the thread that is reading; that thread sees the connection end
-            socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+            # On the connection itself, not SSLSocket.shutdown(), which takes the TLS state away from
+            # under the thread that is reading. Only the reading side: that thread then sees a plain
+            # end and keeps what it has; with the sending side closed too, TLS can't say goodbye and
+            # a status that had arrived would be lost in an error.
+            socket.socket.shutdown(self.sock, socket.SHUT_RD)
         except (OSError, TypeError):
             pass  # closed meanwhile, or no socket yet
 
