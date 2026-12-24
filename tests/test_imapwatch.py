@@ -409,21 +409,42 @@ def test_mail_that_is_gone_again_gives_no_item(setup, srv, store, who):
     assert open_items(store, who) == [] and w.state.uidnext == 6
 
 
+class LoseFirstPost:
+    def __init__(self, inner):
+        self.inner, self.lost = inner, False
+
+    def request(self, method, path, body=None, query=None, timeout=None):
+        got = self.inner.request(method, path, body, query, timeout)
+        if method == "POST" and not self.lost:
+            self.lost = True
+            raise Unavailable()  # created, but the answer never arrived
+        return got
+
+
+@pytest.mark.parametrize("next_uid", [2, 900])  # the new numbering starts below or above the old one
+def test_a_lost_create_answer_and_then_a_renumbered_mailbox(setup, srv, store, who, tokens, server, next_uid):
+    make, clock = setup
+    w = make(client=LoseFirstPost(WaypointClient(server.base, tokens["agent-c"], timeout=10)))
+    w.round()
+    srv.deliver()
+    with pytest.raises(Unavailable):
+        w.round()
+    srv.uidvalidity, srv.uids, srv.next_uid = 8, [next_uid - 1], next_uid
+    clock.advance(minutes=1)
+    w.round()  # a new baseline, in the new numbering
+    assert w.state.uidvalidity == 8 and w.state.uidnext == next_uid and w.asked is None
+    srv.deliver(2)
+    w.round()
+    [it] = open_items(store, who)  # the item from before is found and followed
+    close(store, who, it["id"])
+    clock.advance(hours=1)
+    w.round()
+    assert [i["note"] for i in open_items(store, who)] == ["2 new since 09:31 UTC"]
+
+
 @pytest.mark.parametrize("late", [0, 2])
 def test_a_lost_create_answer_does_not_make_a_second_item(setup, srv, store, who, tokens, server, late):
     make, clock = setup
-
-    class LoseFirstPost:
-        def __init__(self, inner):
-            self.inner, self.lost = inner, False
-
-        def request(self, method, path, body=None, query=None, timeout=None):
-            got = self.inner.request(method, path, body, query, timeout)
-            if method == "POST" and not self.lost:
-                self.lost = True
-                raise Unavailable()  # created, but the answer never arrived
-            return got
-
     w = make(client=LoseFirstPost(WaypointClient(server.base, tokens["agent-c"], timeout=10)))
     w.round()
     srv.deliver()

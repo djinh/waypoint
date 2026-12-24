@@ -606,6 +606,7 @@ class Watcher:
     def _baseline(self, uidvalidity: int, uidnext: int, now: datetime) -> None:
         s = self.state
         s.mailbox, s.uidvalidity, s.uidnext, s.since = self.cfg.mailbox_key(), uidvalidity, uidnext, fmt(now)
+        self.asked = None  # its baseline counts in the old numbering
         self.save()
 
     # ------------------------------------------------------------------ one round
