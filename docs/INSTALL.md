@@ -65,6 +65,9 @@ machine, loopback is enough. To reach it from other machines, listen on an addre
 network only (a WireGuard or other VPN interface), or keep it on loopback and reach it through an
 SSH tunnel, or put a TLS-terminating reverse proxy on the same machine in front of `127.0.0.1`.
 Never expose it to the internet, and never send its traffic across a network you don't trust.
+Everyone who can reach the port must be trusted, also without a token: the daemon answers 503 beyond
+500 open connections and doesn't close ones that send nothing. Where that isn't given, set limits for
+connections and slow requests in the reverse proxy.
 
 Create the state directory (the unit would create it at its first start, but the first clients are
 registered before that, in section 2) and check the configuration:
