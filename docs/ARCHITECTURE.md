@@ -21,7 +21,7 @@ in [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml).
 | `deliver.py` | `waypoint-deliver`, the deliverer: long-polls its queue, hands each message to its recipient's adapter, retries, gives up after 30 minutes, confirms. |
 | `imapwatch.py` | `waypoint-imap-watch`, the mail watcher: looks at one IMAP mailbox read-only and puts one item on an owner's list when new mail arrives; a client of the API with role `agent`. |
 | `mcp_server.py` | `waypoint-mcp`, the MCP server for one agent session: nine tools over the API (stdio; the official MCP Python SDK, or `stdio_mcp.py` with `WAYPOINT_MCP=slim`). |
-| `stdio_mcp.py`, `mcp_schemas.json` | A small MCP server with the standard library only, for a quick start: the same protocol versions, argument checks and error texts as the SDK, compared message by message in the tests. The tools' schemas are made with the SDK (`scripts/freeze_schemas.py`). |
+| `stdio_mcp.py`, `mcp_schemas.json` | A small MCP server with the standard library only, for a quick start: for valid requests the same protocol versions, argument checks and error texts as the SDK, compared message by message in the tests (some malformed requests that the SDK refuses are served). The tools' schemas are made with the SDK (`scripts/freeze_schemas.py`). |
 | `wp.py` | `wp`, the command line: the same operations for scripts and humans, plus tracks and clients. |
 | `present.py` | Shared by the MCP server and `wp`: reading the times, conditions, schedules and ids people type; items, recurrences and messages as one line. |
 | `adapters.py` | The adapters: `tmux` (types into an empty input box only), `push` (the summary only), `webhook` (the delivery as JSON). |

@@ -166,6 +166,31 @@ def test_the_slim_server_checks_arguments_and_ends(tmp_path):
     assert s.end() == 0
 
 
+def test_what_a_tool_prints_stays_out_of_the_protocol(tmp_path):
+    (tmp_path / "s.json").write_text(json.dumps({"t": {"type": "object", "properties": {}}}))
+    program = tmp_path / "p.py"
+    program.write_text(f"""
+import os, sys
+from waypoint.stdio_mcp import MCPServer
+server = MCPServer("x", instructions="", schemas={str(tmp_path / "s.json")!r})
+@server.tool(description="")
+def t():
+    print("stray", flush=True)
+    os.system("echo from a child")
+    return repr(sys.stdin.read())
+server.run("stdio")
+""")
+    call = json.dumps(request(1, "tools/call", modern({"name": "t", "arguments": {}}))) + "\n"
+    p = subprocess.Popen([sys.executable, str(program)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    p.stdin.write(call)
+    p.stdin.flush()
+    reply = json.loads(p.stdout.readline())  # the first line is the reply, not the print
+    rest, err = p.communicate(timeout=20)
+    assert reply["result"]["content"] == [{"type": "text", "text": "''"}]  # and it reads nothing of the protocol
+    assert rest == "" and err == "stray\nfrom a child\n"
+
+
 def test_a_schema_it_cannot_check_stops_the_start(tmp_path):
     f = tmp_path / "s.json"
     f.write_text(json.dumps({"t": {"type": "object", "properties": {"a": {"type": "number"}}}}))
