@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -189,12 +190,36 @@ server.run("stdio")
     call = json.dumps(request(1, "tools/call", modern({"name": "t", "arguments": {}}))) + "\n"
     p = subprocess.Popen([sys.executable, str(program)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True)
+    late = threading.Timer(20, p.kill)  # a tool that reads the protocol's input would wait for ever
+    late.start()
     p.stdin.write(call)
     p.stdin.flush()
-    reply = json.loads(p.stdout.readline())  # the first line is the reply, not the print
+    line = p.stdout.readline()  # the reply, not the print
     rest, err = p.communicate(timeout=20)
-    assert reply["result"]["content"] == [{"type": "text", "text": "''"}]  # and it reads nothing of the protocol
+    late.cancel()
+    assert line, "no reply: the tool waits for input"
+    assert json.loads(line)["result"]["content"] == [{"type": "text", "text": "''"}]  # it read nothing of the protocol
     assert rest == "" and err == "stray\nfrom a child\n"
+
+
+def test_a_crash_is_answered_when_nobody_reads_stderr(tmp_path):
+    (tmp_path / "s.json").write_text(json.dumps({"t": {"type": "object", "properties": {}}}))
+    program = tmp_path / "p.py"
+    program.write_text(f"""
+from waypoint.stdio_mcp import MCPServer
+server = MCPServer("x", instructions="", schemas={str(tmp_path / "s.json")!r})
+@server.tool(description="")
+def t():
+    raise RuntimeError("secret")
+server.run("stdio")
+""")
+    nobody, err = os.pipe()
+    os.close(nobody)
+    s = Server([sys.executable, str(program)], {}, stderr=err)
+    os.close(err)
+    s.send(request(1, "tools/call", modern({"name": "t", "arguments": {}})))
+    assert s.until(1, timeout=20)["result"]["content"] == [{"type": "text", "text": "Error executing tool t"}]
+    s.end()
 
 
 def test_a_schema_it_cannot_check_stops_the_start(tmp_path):
