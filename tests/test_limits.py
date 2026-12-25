@@ -9,12 +9,12 @@ import io
 import pytest
 from mcp import Client
 
-from waypoint import schema, wp
+from waypoint import contract, schema, wp
 from waypoint.client import WaypointClient
 from waypoint.errors import ApiError
 from waypoint.mcp_server import build
 
-L = schema.limits()
+L = contract.limits()
 
 
 def test_limits_come_from_the_contract():

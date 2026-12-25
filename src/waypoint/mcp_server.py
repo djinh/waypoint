@@ -5,6 +5,8 @@ The agent's client starts it per session (stdio). Configuration comes from the e
     WAYPOINT_NAME        the session's client name (required)
     WAYPOINT_URL         default http://127.0.0.1:7130
     WAYPOINT_TOKEN_FILE  default ~/.config/waypoint/tokens/<WAYPOINT_NAME>.token
+    WAYPOINT_MCP         slim: serve with stdio_mcp.py, which starts in a tenth of the time; old, the default
+                         for now: with the mcp library. Both give the same tools.
 
 Every tool is a thin call to the API; the daemon enforces every rule. Answers are short text,
 because every word costs context. Errors read "Waypoint unavailable" or the API's own message,
@@ -19,20 +21,25 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import Field
+if os.environ.get("WAYPOINT_MCP", "").strip() == "slim":
+    from . import stdio_mcp
+    from .stdio_mcp import Field, ToolError
+    MCPServer = functools.partial(stdio_mcp.MCPServer, schemas=os.path.join(os.path.dirname(__file__), "mcp_schemas.json"))
+else:
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+    from pydantic import Field
 
 from .client import ApiFailure, Unavailable, WaypointClient, read_token
+from .contract import limits
 from .present import InputError, answer_line, flat, item_id, message_line, recurrence_id, recurrence_line, to_schedule, line, local, to_answer_at, to_condition, to_end, to_ts, to_wake, to_when
-from .schema import limits
 
 INSTRUCTIONS = ("Waypoint keeps your open items, what waits on what, and wakes you at the right time. "
                 "Call wp_mine after every restart or compaction; update an item at every state change.")
 
 
 # ---------------------------------------------------------------------- parameter limits
-# From the contract (schema.limits()), so they can't drift from what the daemon accepts.
+# From the contract (contract.limits()), so they can't drift from what the daemon accepts.
 _L = limits()
 Title = Annotated[str, Field(description=f"one line, at most {_L['title']} characters")]
 TitleOpt = Annotated[str | None, Field(description=f"one line, at most {_L['title']} characters")]

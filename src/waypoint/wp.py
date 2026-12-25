@@ -29,10 +29,10 @@ import sys
 
 from . import __version__
 from .client import ApiFailure, Unavailable, WaypointClient, read_token
+from .contract import limits
 from .present import (InputError, answer_line, client_name, flat, item_id, line, local, message_line,
                       recurrence_id, recurrence_line, to_condition, to_end, to_schedule, to_ts, to_wake,
                       to_when)
-from .schema import limits
 from .server import INCOMPLETE, TokenFileIncomplete, issue_token
 
 DEFAULT_URL = "http://127.0.0.1:7130"

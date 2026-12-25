@@ -20,12 +20,14 @@ in [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml).
 | `client.py` | A small client for the API (standard library only), shared by the deliverer, the mail watcher, the MCP server and `wp`. The token comes from a file and goes only into the Authorization header. |
 | `deliver.py` | `waypoint-deliver`, the deliverer: long-polls its queue, hands each message to its recipient's adapter, retries, gives up after 30 minutes, confirms. |
 | `imapwatch.py` | `waypoint-imap-watch`, the mail watcher: looks at one IMAP mailbox read-only and puts one item on an owner's list when new mail arrives; a client of the API with role `agent`. |
-| `mcp_server.py` | `waypoint-mcp`, the MCP server for one agent session: nine tools over the API (official MCP Python SDK, stdio). |
+| `mcp_server.py` | `waypoint-mcp`, the MCP server for one agent session: nine tools over the API (stdio; the official MCP Python SDK, or `stdio_mcp.py` with `WAYPOINT_MCP=slim`). |
+| `stdio_mcp.py`, `mcp_schemas.json` | A small MCP server with the standard library only, for a quick start: for valid requests the same protocol versions, argument checks and error texts as the SDK, compared message by message in the tests (some malformed requests that the SDK refuses are served). The tools' schemas are made with the SDK (`scripts/freeze_schemas.py`). |
 | `wp.py` | `wp`, the command line: the same operations for scripts and humans, plus tracks and clients. |
 | `present.py` | Shared by the MCP server and `wp`: reading the times, conditions, schedules and ids people type; items, recurrences and messages as one line. |
 | `adapters.py` | The adapters: `tmux` (types into an empty input box only), `push` (the summary only), `webhook` (the delivery as JSON). |
 | `messages.py` | `Outbox`: composes messages (text for agents, a title-and-owner summary for push) and writes them; turns `unblocked`, `met` (a running item's condition; sent as kind `unblocked`) and `replan` transitions into messages. |
 | `schema.py` | Validates request bodies against the contract's own schemas (`openapi.json`, a copy of `docs/api/openapi.yaml`). |
+| `contract.py` | Reads the contract's limits for help texts; standard library only, for the clients. |
 | `content.py` | The content check on free text. |
 | `db.py` | SQLite connection settings and the numbered migrations. |
 | `clock.py`, `timeutil.py` | The time source (faked in tests) and timestamp/day parsing. |

@@ -11,7 +11,8 @@ requires-python = ">=3.11"
 dependencies = ["starlette>=0.40,<2", "uvicorn>=0.30,<1", "jsonschema>=4.18,<5", "mcp>=2.3,<3"]
 
 [project.optional-dependencies]
-dev = ["pytest", "pyyaml"]
+# mcp here: the version the slim MCP server is compared with (tests/test_stdio_mcp.py)
+dev = ["pytest", "pyyaml", "mcp==2.3.0"]
 
 [project.scripts]
 waypointd = "waypoint.server:main"
