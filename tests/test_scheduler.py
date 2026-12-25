@@ -486,6 +486,37 @@ def test_listeners_hear_about_new_messages(store, sched, mk):
     assert heard == [1]
 
 
+def test_a_day_of_passes_is_kept(store, sched, clock):
+    from datetime import timedelta
+
+    from waypoint.timeutil import fmt
+
+    def kept():
+        return [r[0] for r in store.conn.execute("SELECT at FROM passes ORDER BY id")]
+
+    start = store.now()
+    # as an older version left it: a week of passes
+    store.conn.executemany("INSERT INTO passes (at) VALUES (?)", [(fmt(start - timedelta(hours=h)),) for h in range(168, 0, -1)])
+    sched.run_pass()
+    assert kept() == [fmt(start - timedelta(hours=h)) for h in range(24, -1, -1)]
+    clock.advance(hours=24)
+    sched.run_pass()
+    assert kept() == [fmt(start), fmt(start + timedelta(hours=24))]
+
+
+def test_a_long_outage_is_still_seen_after_the_old_passes_are_gone(store, sched, clock, outages):
+    from datetime import timedelta
+
+    from waypoint.timeutil import fmt
+
+    start = store.now()
+    sched.run_pass()
+    clock.advance(days=3)
+    assert sched.run_pass().outage == (fmt(start), fmt(start + timedelta(days=3)))
+    clock.advance(seconds=15)
+    assert sched.run_pass().outage is None
+
+
 def test_the_app_runs_a_pass_before_serving(store, tokens, tracks):
     """The lifespan runs the first pass before the app takes requests, then keeps running passes."""
     import asyncio

@@ -25,6 +25,7 @@ from .timeutil import fmt, parse_delay, parse_ts
 log = logging.getLogger("waypoint.scheduler")
 
 PRUNE_DAYS = 30
+PASSES_KEPT = timedelta(days=1)
 # A recurrence that takes check-ins gets its occurrence up to this long before its time (at most half
 # the gap to the following one), so a job that starts on the minute and finishes in seconds finds it
 # open: the job's timer and Waypoint's pass don't wait for each other. Only while none of its
@@ -70,7 +71,8 @@ class Scheduler:
                 self.outbox.outage = (parse_ts(last), now)
                 report.outage = (last, nows)
             c.execute("INSERT INTO passes (at) VALUES (?)", (nows,))
-            c.execute("DELETE FROM passes WHERE at < ?", (fmt(now - timedelta(days=7)),))
+            # only the last pass counts (above); a day of them is enough to look at, and this reads them all
+            c.execute("DELETE FROM passes WHERE at < ?", (fmt(now - PASSES_KEPT),))
             # settled messages are kept for a month, then pruned (the item's history keeps a line)
             c.execute("DELETE FROM messages WHERE created_at < ? AND (acked_at IS NOT NULL OR withdrawn_at IS NOT NULL)",
                       (fmt(now - timedelta(days=PRUNE_DAYS)),))

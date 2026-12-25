@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import ConfigError, check_clients, load
-from .db import MIGRATIONS, SchemaMismatch, connect
+from .db import MIGRATIONS, SchemaMismatch, connect, read_ahead
 from .errors import ApiError
 from .store import ALL_ROLES, Store
 
@@ -155,6 +155,7 @@ def serve(cfg) -> None:
     from .deliveries import Deliveries
     from .scheduler import Scheduler
 
+    read_ahead(cfg.database)
     store = Store(connect(cfg.database), settings=cfg.settings)
     check_coordinator(store)
     app = create_app(store, scheduler=Scheduler(store))

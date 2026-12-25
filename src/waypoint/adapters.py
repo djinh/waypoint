@@ -701,7 +701,7 @@ class _TotalLimit:
             # a status that had arrived would be lost in an error.
             socket.socket.shutdown(self.sock, socket.SHUT_RD)
         except (OSError, TypeError):
-            pass  # closed meanwhile, or no socket yet
+            pass  # OSError: closed meanwhile; TypeError: there is no socket yet (self.sock is None)
 
     def getresponse(self):
         try:
