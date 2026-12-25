@@ -54,12 +54,16 @@ one transaction, so a failure leaves the database as it was. An applied migratio
   transaction as its cause, with its delivery state (lease, attempts, confirmation, withdrawal).
 - `wakes`: which wake-up (item, `wake_at`) was handled, and how: sent, dropped, cancelled.
 - `ladder_steps`: the overdue steps taken (or skipped in a catch-up) per item and due time.
-- `passes`: the time of every scheduler pass of the last week.
+- `passes`: the time of every scheduler pass of the last day.
 
 Confirmed or withdrawn messages are deleted after 30 days (each left a line in its item's history);
 unconfirmed ones are kept however old, and so are items, their history, wake-ups and ladder steps:
 the file grows with use (about a few kilobytes per item with its history), which SQLite handles
 well into hundreds of thousands of items.
+
+At start the daemon reads the whole file once, front to back, before it opens the database (at most
+256 MB): the first pass needs most of it, and on a disk that is busy (a machine that just booted)
+thousands of small reads take minutes. While it runs it keeps up to 32 MB of the database in memory.
 
 The database runs with `synchronous = NORMAL`: a crash of Waypoint loses nothing that was
 committed, and the file stays consistent after a power loss or an OS crash, but the last

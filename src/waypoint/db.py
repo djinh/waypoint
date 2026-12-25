@@ -202,6 +202,13 @@ MIGRATIONS: list[str] = [
 ]
 
 
+# The page cache of a connection, in KiB (SQLite's own default is 2 MB). Every pass goes through all items; with
+# room for them it doesn't fetch the same pages from the system again each time.
+CACHE_KIB = 32 * 1024
+READ_AHEAD_LIMIT = 256 << 20
+READ_AHEAD_CHUNK = 4 << 20
+
+
 class SchemaMismatch(RuntimeError):
     pass
 
@@ -223,6 +230,7 @@ def connect(path: str | Path, migrate_schema: bool = True) -> sqlite3.Connection
         conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute(f"PRAGMA cache_size = -{CACHE_KIB}")
     if migrate_schema or schema_version(conn) == 0:
         migrate(conn)  # a brand-new database has nothing a running daemon could depend on
     elif schema_version(conn) != len(MIGRATIONS):
@@ -231,6 +239,22 @@ def connect(path: str | Path, migrate_schema: bool = True) -> sqlite3.Connection
         raise SchemaMismatch(f"the database has schema {found}, this Waypoint expects {len(MIGRATIONS)}; "
                              "start the daemon of this version first (it migrates), or use the matching version")
     return conn
+
+
+def read_ahead(path: str | Path, limit: int = READ_AHEAD_LIMIT) -> int:
+    """Read the database file once from start to end, so that it is in the system's file cache; returns the
+    number of bytes read. The daemon does this before its first pass, which needs most of the pages: one by one
+    they are thousands of small reads, each of which waits its turn on a busy disk (all of a machine's services
+    start at once after a boot). Only a help: a file that can't be read is left to connect() to report."""
+    done = 0
+    for name in (str(path), f"{path}-wal"):
+        try:
+            with open(name, "rb", buffering=0) as f:
+                while done < limit and (chunk := f.read(READ_AHEAD_CHUNK)):
+                    done += len(chunk)
+        except OSError:
+            continue
+    return done
 
 
 def schema_version(conn: sqlite3.Connection) -> int:

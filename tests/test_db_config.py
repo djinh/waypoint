@@ -19,6 +19,52 @@ def test_connection_settings(tmp_path):
     assert db.schema_version(conn) == len(db.MIGRATIONS)
 
 
+def test_the_whole_database_fits_in_the_connections_cache(tmp_path):
+    conn = db.connect(tmp_path / "w.db")
+    assert conn.execute("PRAGMA cache_size").fetchone()[0] == -db.CACHE_KIB
+
+
+def test_read_ahead_reads_the_file_and_its_log_once(tmp_path):
+    path = tmp_path / "w.db"
+    conn = db.connect(path)  # kept open, so the log stays
+    log = tmp_path / "w.db-wal"
+    assert log.stat().st_size > 0
+    assert db.read_ahead(path) == path.stat().st_size + log.stat().st_size
+    conn.close()
+    assert db.read_ahead(path) == path.stat().st_size
+
+
+def test_read_ahead_stops_at_its_limit(tmp_path, monkeypatch):
+    path = tmp_path / "big"
+    path.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(db, "READ_AHEAD_CHUNK", 100)
+    assert db.read_ahead(path, limit=300) == 300
+
+
+@pytest.mark.parametrize("path", ["missing.db", ".", ":memory:", ""])
+def test_read_ahead_leaves_a_file_it_cannot_read_to_connect(tmp_path, monkeypatch, path):
+    monkeypatch.chdir(tmp_path)
+    assert db.read_ahead(path) == 0
+    assert list(tmp_path.iterdir()) == []  # and creates nothing
+
+
+def test_the_daemon_reads_ahead_before_it_opens_the_database(tmp_path, monkeypatch):
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    def opened(path):
+        calls.append(("connect", path))
+        raise Stop
+
+    monkeypatch.setattr(server, "read_ahead", lambda path: calls.append(("read ahead", path)))
+    monkeypatch.setattr(server, "connect", opened)
+    with pytest.raises(Stop):
+        server.serve(type("Cfg", (), {"database": "x.db"}))
+    assert calls == [("read ahead", "x.db"), ("connect", "x.db")]
+
+
 def test_migrations_run_once_and_in_order(tmp_path):
     conn = sqlite3.connect(tmp_path / "m.db", isolation_level=None)
     steps = ["CREATE TABLE a (x INTEGER)", "CREATE TABLE b (y INTEGER)"]

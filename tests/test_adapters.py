@@ -305,6 +305,55 @@ def test_real_tmux_copy_mode_is_not_typed_into(real_pane):
     assert "[waypoint] Reminder: W-1 (soak) next line" in wait_for(adapter, "next line")
 
 
+def test_a_pane_that_still_runs_its_start_script_keeps_the_message(tmp_path):
+    """An agent's session may wait minutes before the agent itself starts (its turn after a boot, say). The
+    message is kept all that time and nothing reaches the script; then it arrives, once."""
+    if shutil.which("tmux") is None:
+        pytest.skip("tmux not installed")
+    from waypoint.deliver import Deliverer
+    sock, go = str(tmp_path / "tmux.sock"), tmp_path / "go"
+    script = tmp_path / "fake_pane.py"
+    script.write_text(FAKE_PANE, encoding="utf-8")
+    start = (f"echo 'waiting for its turn'; while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.1; done; "
+             f"exec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))}")
+    subprocess.run(["tmux", "-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "20", start],
+                   check=True, timeout=10)
+
+    class Client:
+        acks = []
+
+        def request(self, method, path, body=None, query=None, timeout=None):
+            if method == "POST":
+                self.acks.append(body)
+                return {}
+            return {"deliveries": [] if self.acks else [{**DELIVERY, "recipient": "agent-a"}]}
+
+    try:
+        now, client = [1000.0], Client()
+        adapter = TmuxAdapter("t", socket=sock, settle=0.3, watch=3)
+        before = wait_for(adapter, "its turn")
+        d = Deliverer(client, {"agent-a": adapter}, clock=lambda: now[0])
+        for _ in range(100):  # 500 s
+            d.poll(0)
+            d.work()
+            now[0] += 5
+        assert len(d.pending) == 1 and client.acks == []
+        assert adapter.capture() == before
+        go.touch()
+        wait_for(adapter, "try the tests")
+        for _ in range(20):
+            d.poll(0)
+            d.work()
+            now[0] += 5
+            if client.acks:
+                break
+        assert client.acks == [{"result": "delivered"}]
+        cap = wait_for(adapter, "[waypoint] ")
+        assert cap.count("[waypoint] ") == 1
+    finally:
+        subprocess.run(["tmux", "-S", sock, "kill-server"], timeout=10, capture_output=True)
+
+
 def test_real_tmux_missing_session_on_running_server(tmp_path):
     if shutil.which("tmux") is None:
         pytest.skip("tmux not installed")
