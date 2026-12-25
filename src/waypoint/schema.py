@@ -2,19 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 from functools import lru_cache
-from importlib import resources
 
 import jsonschema
 
+from .contract import spec
 from .errors import ApiError
-
-
-@lru_cache(maxsize=1)
-def spec() -> dict:
-    return json.loads(resources.files("waypoint").joinpath("openapi.json").read_text(encoding="utf-8"))
 
 
 @lru_cache(maxsize=None)
@@ -100,25 +94,6 @@ def _why(err) -> str:
     if v == "type":
         return f"must be {limit}" if isinstance(limit, str) else "wrong type"
     return f"not valid ({v})"
-
-
-def limits() -> dict[str, int]:
-    """The length limits of the free-text fields, from the contract, for help texts."""
-    c = spec()["components"]["schemas"]
-    q = c["Question"]["properties"]
-    create = c["ItemCreate"]["properties"]
-    return {
-        "title": c["Title"]["maxLength"],
-        "label": c["Label"]["maxLength"],
-        "note": c["Note"]["maxLength"],
-        "question": q["text"]["maxLength"],
-        "option": q["options"]["items"]["maxLength"],
-        "options": q["options"]["maxItems"],
-        "recommendation": q["recommendation"]["oneOf"][0]["maxLength"],
-        "url": c["Link"]["properties"]["url"]["maxLength"],
-        "links": create["links"]["maxItems"],
-        "waits_on": create["waits_on"]["maxItems"],
-    }
 
 
 def _raise(path: list[str], why: str) -> None:

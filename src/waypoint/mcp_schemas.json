@@ -1,0 +1,735 @@
+{
+ "wp_mine": {
+  "properties": {},
+  "title": "wp_mineArguments",
+  "type": "object"
+ },
+ "wp_list": {
+  "properties": {
+   "owner": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Owner"
+   },
+   "track": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Track"
+   },
+   "state": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "State"
+   },
+   "waiting_on": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Waiting On"
+   }
+  },
+  "title": "wp_listArguments",
+  "type": "object"
+ },
+ "wp_get": {
+  "properties": {
+   "id": {
+    "title": "Id",
+    "type": "string"
+   }
+  },
+  "required": [
+   "id"
+  ],
+  "title": "wp_getArguments",
+  "type": "object"
+ },
+ "wp_add": {
+  "properties": {
+   "title": {
+    "description": "one line, at most 80 characters",
+    "title": "Title",
+    "type": "string"
+   },
+   "track": {
+    "title": "Track",
+    "type": "string"
+   },
+   "kind": {
+    "default": "task",
+    "title": "Kind",
+    "type": "string"
+   },
+   "owner": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Owner"
+   },
+   "label": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "short form for tight places, at most 24 characters",
+    "title": "Label"
+   },
+   "waits_on": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Waits On"
+   },
+   "due": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Due"
+   },
+   "wake": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Wake"
+   },
+   "when": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "When"
+   },
+   "until": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Until"
+   },
+   "note": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "one line of status, at most 200 characters",
+    "title": "Note"
+   },
+   "links": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "at most 10 http(s) URLs",
+    "title": "Links"
+   },
+   "running_until": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "start it running until this time (default: Waypoint's lease, renewed by your updates)",
+    "title": "Running Until"
+   }
+  },
+  "required": [
+   "title",
+   "track"
+  ],
+  "title": "wp_addArguments",
+  "type": "object"
+ },
+ "wp_update": {
+  "properties": {
+   "id": {
+    "title": "Id",
+    "type": "string"
+   },
+   "state": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "State"
+   },
+   "note": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "one line of status, at most 200 characters",
+    "title": "Note"
+   },
+   "due": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Due"
+   },
+   "wake": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Wake"
+   },
+   "when": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "When"
+   },
+   "until": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Until"
+   },
+   "add_waits_on": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Add Waits On"
+   },
+   "waits_on": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Waits On"
+   },
+   "title": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "one line, at most 80 characters",
+    "title": "Title"
+   },
+   "label": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "short form for tight places, at most 24 characters",
+    "title": "Label"
+   },
+   "owner": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Owner"
+   },
+   "answer_at": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "where the person answers: an issue or PR URL, or a session's client name; required if links hold an issue",
+    "title": "Answer At"
+   },
+   "running_until": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "while running: until when (any update of yours renews the default lease anyway)",
+    "title": "Running Until"
+   }
+  },
+  "required": [
+   "id"
+  ],
+  "title": "wp_updateArguments",
+  "type": "object"
+ },
+ "wp_done": {
+  "properties": {
+   "id": {
+    "title": "Id",
+    "type": "string"
+   },
+   "note": {
+    "description": "closing note, at most 200 characters",
+    "title": "Note",
+    "type": "string"
+   }
+  },
+  "required": [
+   "id",
+   "note"
+  ],
+  "title": "wp_doneArguments",
+  "type": "object"
+ },
+ "wp_ask": {
+  "properties": {
+   "human": {
+    "title": "Human",
+    "type": "string"
+   },
+   "question": {
+    "description": "at most 500 characters",
+    "title": "Question",
+    "type": "string"
+   },
+   "title": {
+    "description": "one line, at most 80 characters",
+    "title": "Title",
+    "type": "string"
+   },
+   "options": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "at most 8 options of at most 80 characters",
+    "title": "Options"
+   },
+   "recommendation": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "at most 200 characters",
+    "title": "Recommendation"
+   },
+   "for_item": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "For Item"
+   },
+   "track": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Track"
+   },
+   "due": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Due"
+   },
+   "answer_at": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "where the person answers: an issue or PR URL, or a session's client name; required if links hold an issue",
+    "title": "Answer At"
+   },
+   "links": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "at most 10 http(s) URLs",
+    "title": "Links"
+   }
+  },
+  "required": [
+   "human",
+   "question",
+   "title"
+  ],
+  "title": "wp_askArguments",
+  "type": "object"
+ },
+ "wp_recur": {
+  "properties": {
+   "id": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Id"
+   },
+   "title": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "one line, at most 80 characters",
+    "title": "Title"
+   },
+   "track": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Track"
+   },
+   "schedule": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "'every 15m', 'daily 09:00', 'weekly mon,thu 06:40' or 'monthly 1 04:30'; optional 'tz Europe/Paris' at the end",
+    "title": "Schedule"
+   },
+   "owner": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Owner"
+   },
+   "label": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "short form for tight places, at most 24 characters",
+    "title": "Label"
+   },
+   "note": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "description": "one line of status, at most 200 characters",
+    "title": "Note"
+   },
+   "window": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Window"
+   },
+   "overlap": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Overlap"
+   },
+   "catch_up": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Catch Up"
+   },
+   "checkin": {
+    "anyOf": [
+     {
+      "type": "boolean"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Checkin"
+   },
+   "checkin_by": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Checkin By"
+   },
+   "state": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "State"
+   }
+  },
+  "title": "wp_recurArguments",
+  "type": "object"
+ },
+ "wp_messages": {
+  "properties": {
+   "limit": {
+    "default": 10,
+    "title": "Limit",
+    "type": "integer"
+   },
+   "since": {
+    "anyOf": [
+     {
+      "type": "string"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "default": null,
+    "title": "Since"
+   }
+  },
+  "title": "wp_messagesArguments",
+  "type": "object"
+ }
+}

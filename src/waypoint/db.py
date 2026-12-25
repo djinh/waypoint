@@ -245,7 +245,10 @@ def read_ahead(path: str | Path, limit: int = READ_AHEAD_LIMIT) -> int:
     """Read the database file once from start to end, so that it is in the system's file cache; returns the
     number of bytes read. The daemon does this before its first pass, which needs most of the pages: one by one
     they are thousands of small reads, each of which waits its turn on a busy disk (all of a machine's services
-    start at once after a boot). Only a help: a file that can't be read is left to connect() to report."""
+    start at once after a boot). Only a help: a file that can't be read is left to connect() to report.
+
+    Call it only before connect(): while this process has the database open, closing the file here would drop
+    the locks SQLite holds on it (POSIX locks belong to the process, not to the open file)."""
     done = 0
     for name in (str(path), f"{path}-wal"):
         try:

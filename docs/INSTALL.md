@@ -205,6 +205,7 @@ client starts per session; it takes everything from its environment:
 | `WAYPOINT_NAME` | The session's client name (required), e.g. `agent-a`. |
 | `WAYPOINT_TOKEN_FILE` | The token file; default `~/.config/waypoint/tokens/$WAYPOINT_NAME.token`. |
 | `WAYPOINT_URL` | Default `http://127.0.0.1:7130`. |
+| `WAYPOINT_MCP` | `slim` for a quick start without the MCP library (useful when many sessions start at once); default `old`. |
 
 Register it once per Unix user that runs sessions. For Claude Code:
 

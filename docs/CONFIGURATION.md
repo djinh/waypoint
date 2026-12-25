@@ -96,6 +96,7 @@ Enter, and again for up to 8 s after Enter until the line is taken; types nothin
 | `WAYPOINT_NAME` | `--name` | none; required by `waypoint-mcp` and `wp mine` | The client's name (an agent session's name, a person's name). |
 | `WAYPOINT_TOKEN_FILE` | `--token-file` | `~/.config/waypoint/tokens/$WAYPOINT_NAME.token` | The client's token file. |
 | `WAYPOINT_URL` | `--url` | `http://127.0.0.1:7130` | The daemon's address. |
+| `WAYPOINT_MCP` | | `old` | `waypoint-mcp` only. `slim`: serve without the MCP library, which starts about ten times quicker and takes a third of the memory; the tools are the same. `old`: with the library. |
 
 ## 4. Clients and tokens
 
@@ -128,7 +129,7 @@ characters), a role and a token:
 
 ## 5. The MCP server for agent sessions
 
-`waypoint-mcp` is a stdio MCP server; the agent's client starts it per session. It reads the three
+`waypoint-mcp` is a stdio MCP server; the agent's client starts it per session. It reads the
 variables of section 3. Register it once per Unix user, for example in Claude Code:
 
 ```sh
