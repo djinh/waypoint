@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from compare_mcp import Server, compare, modern, request
+from compare_mcp import Server, compare, compare_arguments, modern, request
 from waypoint import mcp_server, stdio_mcp
 
 # stdio_mcp.py does what this version of the library does; others differ in some texts and schemas. CI installs it.
@@ -108,6 +108,12 @@ def test_the_same_as_the_library_message_by_message():
 
 
 @with_the_library
+def test_arguments_are_checked_as_the_library_does():
+    differences = compare_arguments(stdio_mcp.arguments)
+    assert not differences, "\n".join(differences)
+
+
+@with_the_library
 def test_the_same_while_the_daemon_is_down(tmp_path):
     token = tmp_path / "token"
     token.write_text("made-up")
@@ -140,8 +146,8 @@ def test_the_frozen_schemas_are_the_library_s():
 
 def test_the_shared_files_are_the_agreed_ones():
     """The same two files are in another project. Change them in both, then the hashes here."""
-    shared = {SRC / "stdio_mcp.py": "13029a01a1c93998711b54b00e9be6d01299c4efd9227106f041578ee8ecae16",
-              Path(__file__).with_name("compare_mcp.py"): "e93459cf16f373dcaba4eb38d04c9910091f7efda690abd3c38c58d24d2e2f02"}
+    shared = {SRC / "stdio_mcp.py": "553393997875d3b26dc2ffec6df6114de98f6ab50572b7f3d196b3910704de32",
+              Path(__file__).with_name("compare_mcp.py"): "5930e3b158fd15c041b4891cd203e07ab012af408c0267c4e3843d54e9e12dd0"}
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in shared} == {p.name: h for p, h in shared.items()}
 
 

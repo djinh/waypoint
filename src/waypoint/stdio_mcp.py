@@ -8,7 +8,9 @@ their schemas, how arguments are converted, and every error text. The schemas ar
 from a file made with the mcp library, {tool name: input schema}.
 
 This file is shared between projects and is the same in each: change it in all of them or in none.
-Left out: resources, prompts (both lists are empty), structured output, progress, async tools.
+Left out: resources, prompts (both lists are empty), structured output, progress, async tools. Some malformed
+requests that the library refuses, such as a tools/call with a wrong type in a field this file doesn't use, are
+served here.
 """
 
 from __future__ import annotations
@@ -225,7 +227,8 @@ class MCPServer:
             self._schemas = json.load(f)
         self._tools: dict = {}  # name -> (function, description)
         self._lock = threading.Lock()  # for the output and the two tables below
-        self._running: dict = {}  # request -> its marker; no marker, no answer
+        self._running: dict = {}  # request -> its newest call, so a cancel finds it
+        self._gone = False  # the client has left: no more answers
         self._listening: dict = {}  # request -> its id: a stream of changes that never come
         self._out = None
         self._modern: bool | None = None  # decided by the client's first request
@@ -262,7 +265,10 @@ class MCPServer:
         except ToolError as e:
             return result(f"Error executing tool {name}: {e}", True)
         except Exception as e:  # the caller gets no detail of a crash, and stderr only its kind
-            print(f"{self.name}: tool {name} raised {type(e).__name__}", file=sys.stderr)
+            try:
+                print(f"{self.name}: tool {name} raised {type(e).__name__}", file=sys.stderr)
+            except OSError:
+                pass  # nobody reads stderr any more; the caller still gets its answer
             return result(f"Error executing tool {name}", True)
 
     def _capabilities(self, modern: bool) -> dict:
@@ -364,11 +370,12 @@ class MCPServer:
             extra.update(ttlMs=0, cacheScope="private")
         return {**result, **extra}
 
-    def _run_call(self, rid, marker, params: dict) -> None:
+    def _run_call(self, rid, call: threading.Event, params: dict) -> None:
         result = self._result("tools/call", self._call(params["name"], params.get("arguments") or {}))
         with self._lock:
-            if self._running.get(_key(rid)) is marker:  # not cancelled, and the client still there
+            if self._running.get(_key(rid)) is call:  # not a newer call with the same id
                 del self._running[_key(rid)]
+            if not (call.is_set() or self._gone):
                 self._write({"jsonrpc": "2.0", "id": rid, "result": result})
 
     def _request(self, rid, method: str, params: dict | None) -> None:
@@ -384,12 +391,12 @@ class MCPServer:
             with self._lock:
                 self._write({"jsonrpc": "2.0", "id": rid, **reply})
         elif method == "tools/call":
-            marker = object()
+            call = threading.Event()  # set: cancelled, never answered
             with self._lock:
-                self._running[_key(rid)] = marker
+                self._running[_key(rid)] = call
             # Its own thread, so a call that waits doesn't hold up the others. Not a daemon: when the client
             # leaves, a call that is under way still finishes its work.
-            threading.Thread(target=self._run_call, args=(rid, marker, params)).start()
+            threading.Thread(target=self._run_call, args=(rid, call, params)).start()
         else:
             asked = params["notifications"]
             honored = {k: True for k in ("toolsListChanged", "promptsListChanged", "resourcesListChanged")
@@ -406,10 +413,11 @@ class MCPServer:
             self._ready = True
         elif method == "notifications/cancelled":
             with self._lock:
-                key = _key((params or {}).get("requestId"))
-                if isinstance(key, (str, int)):
-                    self._running.pop(key, None)  # never answered
-                    self._listening.pop(key, None)
+                rid = (params or {}).get("requestId")
+                if isinstance(rid, (str, int)) and not isinstance(rid, bool):  # True would be request 1
+                    if call := self._running.pop(_key(rid), None):
+                        call.set()
+                    self._listening.pop(_key(rid), None)
 
     def _line(self, line: bytes) -> None:
         """One message. What isn't one is dropped, as there is no id to answer to."""
@@ -449,7 +457,7 @@ class MCPServer:
         except KeyboardInterrupt:
             pass
         with self._lock:
-            self._running.clear()
+            self._gone = True
             for rid in self._listening.values():
                 self._write({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Connection closed"}})
             self._listening.clear()
