@@ -96,7 +96,7 @@ Enter, and again for up to 8 s after Enter until the line is taken; types nothin
 | `WAYPOINT_NAME` | `--name` | none; required by `waypoint-mcp` and `wp mine` | The client's name (an agent session's name, a person's name). |
 | `WAYPOINT_TOKEN_FILE` | `--token-file` | `~/.config/waypoint/tokens/$WAYPOINT_NAME.token` | The client's token file. |
 | `WAYPOINT_URL` | `--url` | `http://127.0.0.1:7130` | The daemon's address. |
-| `WAYPOINT_MCP` | | `old` | `waypoint-mcp` only. `slim`: serve without the MCP library, which starts about ten times quicker and takes a third of the memory; the tools are the same. `old`: with the library. |
+| `WAYPOINT_MCP` | | `slim` | `waypoint-mcp` only. `slim`: serve without the MCP library, which starts about ten times quicker and takes a third of the memory; the tools are the same. `old`: with the library, as before 2.1.47. |
 
 ## 4. Clients and tokens
 

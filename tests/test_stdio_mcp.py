@@ -152,12 +152,14 @@ def test_the_shared_files_are_the_agreed_ones():
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in shared} == {p.name: h for p, h in shared.items()}
 
 
-def test_a_start_loads_none_of_the_big_libraries():
+@pytest.mark.parametrize("which", [None, "", "slim", "something else", "old"])
+def test_only_old_loads_the_big_libraries(which):
     code = ("import sys, waypoint.mcp_server; print([m for m in ('mcp', 'pydantic', 'anyio', 'starlette', 'httpx', "
             "'jsonschema', 'sqlite3', 'asyncio') if m in sys.modules])")
-    r = subprocess.run([sys.executable, "-c", code], env={**os.environ, "WAYPOINT_MCP": "slim"}, capture_output=True,
-                       text=True, timeout=30)
-    assert r.stdout.strip() == "[]", r.stdout + r.stderr
+    env = {k: v for k, v in os.environ.items() if k != "WAYPOINT_MCP"}
+    r = subprocess.run([sys.executable, "-c", code], env=env if which is None else {**env, "WAYPOINT_MCP": which},
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and ("'mcp'" in r.stdout if which == "old" else r.stdout.strip() == "[]"), r.stdout + r.stderr
 
 
 def test_the_slim_server_checks_arguments_and_ends(tmp_path):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -15,6 +16,10 @@ import pytest
 from waypoint.clock import FakeClock
 from waypoint.db import connect
 from waypoint.store import Client, Settings, Store
+
+# The tests that call the MCP tools in this process use the library's client; test_stdio_mcp.py compares it with the
+# slim server, which is the default.
+os.environ["WAYPOINT_MCP"] = "old"
 
 T0 = datetime(2026, 3, 10, 9, 30, tzinfo=timezone.utc)
 
