@@ -5,8 +5,8 @@ The agent's client starts it per session (stdio). Configuration comes from the e
     WAYPOINT_NAME        the session's client name (required)
     WAYPOINT_URL         default http://127.0.0.1:7130
     WAYPOINT_TOKEN_FILE  default ~/.config/waypoint/tokens/<WAYPOINT_NAME>.token
-    WAYPOINT_MCP         slim: serve with stdio_mcp.py, which starts in a tenth of the time; old, the default
-                         for now: with the mcp library. Both give the same tools.
+    WAYPOINT_MCP         old: serve with the mcp library. Anything else, or not set: with stdio_mcp.py, which
+                         starts in a tenth of the time. Both give the same tools.
 
 Every tool is a thin call to the API; the daemon enforces every rule. Answers are short text,
 because every word costs context. Errors read "Waypoint unavailable" or the API's own message,
@@ -21,7 +21,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-if os.environ.get("WAYPOINT_MCP", "").strip() == "slim":
+if os.environ.get("WAYPOINT_MCP", "").strip() != "old":
     from . import stdio_mcp
     from .stdio_mcp import Field, ToolError
     MCPServer = functools.partial(stdio_mcp.MCPServer, schemas=os.path.join(os.path.dirname(__file__), "mcp_schemas.json"))
