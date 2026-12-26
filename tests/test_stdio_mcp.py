@@ -148,7 +148,7 @@ def test_the_frozen_schemas_are_the_library_s():
 def test_the_shared_files_are_the_agreed_ones():
     """The same two files are in another project. Change them in both, then the hashes here."""
     shared = {SRC / "stdio_mcp.py": "553393997875d3b26dc2ffec6df6114de98f6ab50572b7f3d196b3910704de32",
-              Path(__file__).with_name("compare_mcp.py"): "5930e3b158fd15c041b4891cd203e07ab012af408c0267c4e3843d54e9e12dd0"}
+              Path(__file__).with_name("compare_mcp.py"): "4d1c99796cc4ae79ce9aa1c9cb9e82672cf6e1beac37da9d8cdbce5170b92b17"}
     assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in shared} == {p.name: h for p, h in shared.items()}
 
 

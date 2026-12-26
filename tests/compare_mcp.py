@@ -23,7 +23,6 @@ import time
 K = "io.modelcontextprotocol/"
 MODERN = {K + "protocolVersion": "2026-07-28", K + "clientCapabilities": {}}
 TOKEN = "made-up-token-4711"  # must never be seen in a reply or on stderr
-PAUSE = object()
 SLOW = 1.5  # seconds a waiting call takes
 CLIENT = {"name": "compare", "version": "1"}
 
@@ -81,9 +80,9 @@ class Server:
 
     def send(self, *messages):
         for m in messages:
-            if m is PAUSE:  # so what came before has had its effect
+            if isinstance(m, int):  # wait for that many replies in all, so what came before has had its effect
                 self.p.stdin.flush()
-                time.sleep(1)
+                self.replies(m)
                 continue
             self.p.stdin.write(m if isinstance(m, bytes) else json.dumps(m).encode() + b"\n")
         self.p.stdin.flush()
@@ -199,7 +198,7 @@ def scenarios(tool):
             request(7, "subscriptions/listen", modern({"notifications": {"promptsListChanged": False}})),
             request("c", "subscriptions/listen", modern({"notifications": {"resourcesListChanged": True,
                                                                            "resourceSubscriptions": ["a://b"]}})),
-            request("acks", "tools/list", modern()), PAUSE, cancel("7"), cancel("none"), cancel(None), last], "eof"),
+            request("acks", "tools/list", modern()), 4, cancel("7"), cancel("none"), cancel(None), last], "eof"),
         "handshake: before it": ([
             request(1, "ping"), request(2, "tools/list"), request(3, "no/such"), request(4, "server/discover"),
             request(5, "tools/list", modern()), request(6, "initialize"),
